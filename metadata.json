@@ -1,0 +1,6 @@
+{
+  "name": "HideLocate",
+  "description": "HideLocate: juego multijugador de escondite GPS en tiempo real con mapa de relieve, walkie-talkie en vivo, salas con código y narrador natural.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

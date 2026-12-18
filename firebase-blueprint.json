@@ -1,0 +1,148 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Minimal authenticated player profile for Escondite GPS.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["displayName", "createdAt", "updatedAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Multiplayer hide-and-seek room identified by a 5-digit code.",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" }, "maxItems": 40 },
+        "phase": { "type": "string", "enum": ["LOBBY", "HIDING", "SEEKING", "FINISHED"] },
+        "area": { "type": "object" },
+        "rules": { "type": "object" },
+        "phaseStartMs": { "type": "integer" },
+        "pausedAtElapsedMs": { "type": "integer" },
+        "phaseRemainingSeconds": { "type": "integer" },
+        "seekingElapsedSeconds": { "type": "integer" },
+        "revealActive": { "type": "boolean" },
+        "revealRemainingSeconds": { "type": "integer" },
+        "nextRevealInSeconds": { "type": "integer" },
+        "shrinkProgress": { "type": "number" },
+        "paused": { "type": "boolean" },
+        "winner": { "type": "string", "enum": ["NONE", "HIDERS", "HUNTERS"] },
+        "lastAlarmId": { "type": "integer" },
+        "lastAlarmBy": { "type": "string", "maxLength": 40 },
+        "lastAlarmAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "hostUid", "memberUids", "phase", "area", "rules",
+        "phaseStartMs", "pausedAtElapsedMs", "phaseRemainingSeconds",
+        "seekingElapsedSeconds", "revealActive", "revealRemainingSeconds",
+        "nextRevealInSeconds", "shrinkProgress", "paused", "winner",
+        "lastAlarmId", "lastAlarmBy", "lastAlarmAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "PlayerDoc": {
+      "title": "PlayerDoc",
+      "description": "Public roster status for a participant inside a room (no hidden GPS coords).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "role": { "type": "string", "enum": ["HIDER", "HUNTER"] },
+        "host": { "type": "boolean" },
+        "found": { "type": "boolean" },
+        "outOfZone": { "type": "boolean" },
+        "powerUpUsesLeft": { "type": "integer", "minimum": 0, "maximum": 15 },
+        "separatedFromHunters": { "type": "boolean" },
+        "maxHunterDistanceMeters": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "name", "role", "host", "found", "outOfZone",
+        "powerUpUsesLeft", "separatedFromHunters", "maxHunterDistanceMeters",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "PositionDoc": {
+      "title": "PositionDoc",
+      "description": "Live GPS fix for a participant, protected by reveal window and team role rules.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "role": { "type": "string", "enum": ["HIDER", "HUNTER"] },
+        "found": { "type": "boolean" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "accuracyMeters": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "role", "found", "lat", "lng", "accuracyMeters", "updatedAt"]
+    },
+    "ChatMessageDoc": {
+      "title": "ChatMessageDoc",
+      "description": "Text or compact voice note message in General or Team channel.",
+      "type": "object",
+      "properties": {
+        "channel": { "type": "string", "enum": ["GENERAL", "TEAM"] },
+        "team": { "type": "string", "enum": ["HIDER", "HUNTER"] },
+        "type": { "type": "string", "enum": ["TEXT", "VOICE"] },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "senderRole": { "type": "string", "enum": ["HIDER", "HUNTER"] },
+        "text": { "type": "string", "maxLength": 320 },
+        "audioBase64": { "type": "string", "maxLength": 700000 },
+        "audioDurationMs": { "type": "integer", "minimum": 0, "maximum": 35000 },
+        "audioMimeType": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channel", "type", "senderUid", "senderName", "senderRole", "text", "audioDurationMs", "createdAt"]
+    },
+    "VoiceBurstDoc": {
+      "title": "VoiceBurstDoc",
+      "description": "Real-time push-to-talk walkie-talkie audio burst relayed via Firestore.",
+      "type": "object",
+      "properties": {
+        "channel": { "type": "string", "enum": ["GENERAL", "TEAM"] },
+        "team": { "type": "string", "enum": ["HIDER", "HUNTER"] },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "senderRole": { "type": "string", "enum": ["HIDER", "HUNTER"] },
+        "audioBase64": { "type": "string", "minLength": 64, "maxLength": 260000 },
+        "durationMs": { "type": "integer", "minimum": 100, "maximum": 15000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channel", "senderUid", "senderName", "senderRole", "audioBase64", "durationMs", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user private profile."
+    },
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Game room keyed by 5-digit numeric code."
+    },
+    "/rooms/{roomCode}/players/{playerUid}": {
+      "schema": { "$ref": "#/entities/PlayerDoc" },
+      "description": "Room participants and status."
+    },
+    "/rooms/{roomCode}/positions/{playerUid}": {
+      "schema": { "$ref": "#/entities/PositionDoc" },
+      "description": "Live GPS coordinates with reveal-window privacy."
+    },
+    "/rooms/{roomCode}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessageDoc" },
+      "description": "General and private team chat messages."
+    },
+    "/rooms/{roomCode}/voiceBursts/{burstId}": {
+      "schema": { "$ref": "#/entities/VoiceBurstDoc" },
+      "description": "Push-to-talk live walkie-talkie bursts."
+    }
+  }
+}
