@@ -36,6 +36,13 @@ function validRoomData(hostUid, overrides = {}) {
       minPlayersPerTeam: 2,
       hunterSeparationEnabled: true,
       maxHunterSeparationMeters: 50,
+      compassPowerUpEnabled: true,
+      compassPowerUpUsesPerHunter: 2,
+      compassDurationSeconds: 20,
+      multiCloneEnabled: true,
+      multiCloneUsesPerHider: 1,
+      multiCloneUnlockAfterSeconds: 0,
+      coinsShopEnabled: true,
     },
     phaseStartMs: 0,
     pausedAtElapsedMs: 0,
@@ -50,6 +57,31 @@ function validRoomData(hostUid, overrides = {}) {
     lastAlarmId: 0,
     lastAlarmBy: "",
     lastAlarmAtMs: 0,
+    lastCompassId: 0,
+    lastCompassBy: "",
+    lastCompassUid: "",
+    lastCompassLat: 0,
+    lastCompassLng: 0,
+    lastCompassExpiresAtMs: 0,
+    stealthZonePresent: false,
+    stealthZoneLat: 0,
+    stealthZoneLng: 0,
+    stealthZoneRadiusMeters: 35,
+    stealthZoneRevealCycle: -1,
+    stealthZoneActive: false,
+    lastMultiCloneId: 0,
+    lastMultiCloneAtMs: 0,
+    invertedShrinkActive: false,
+    flashShrinkEnabled: false,
+    flashShrinkTriggerAtSec: -1,
+    flashShrinkBonusProgress: 0,
+    lastFlashShrinkId: 0,
+    lastFlashShrinkBy: "",
+    radarBlackoutUntilMs: 0,
+    shadowZoneUntilMs: 0,
+    lastShopEventId: 0,
+    lastShopEventBy: "",
+    lastShopEventLabel: "",
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -66,6 +98,11 @@ function validPlayerData(uid, name, role, host = false) {
     found: false,
     outOfZone: false,
     powerUpUsesLeft: 2,
+    compassUsesLeft: 2,
+    multiCloneUsesLeft: 1,
+    multiCloneArmed: false,
+    inStealthZone: false,
+    coins: 0,
     separatedFromHunters: false,
     maxHunterDistanceMeters: 0,
     createdAt: now,
@@ -73,11 +110,12 @@ function validPlayerData(uid, name, role, host = false) {
   };
 }
 
-function validPositionData(uid, role, lat = 40.4168, lng = -3.7038, found = false) {
+function validPositionData(uid, role, lat = 40.4168, lng = -3.7038, found = false, inStealthZone = false) {
   return {
     userId: uid,
     role,
     found,
+    inStealthZone,
     lat,
     lng,
     accuracyMeters: 8.5,
@@ -390,5 +428,385 @@ describe("Escondite GPS Firestore Rules", () => {
     );
     await assertFails(u2.collection("users").doc("u1").get());
     await assertFails(u1.collection("users").get());
+  });
+
+  it("enforces one-at-a-time walkie-talkie floor lock and team isolation", async () => {
+    const hunter = testEnv.authenticatedContext("hunter1").firestore();
+    const hider = testEnv.authenticatedContext("hider1").firestore();
+
+    await assertSucceeds(hunter.collection("rooms").doc(ROOM_CODE).set(validRoomData("hunter1")));
+    await assertSucceeds(
+      hunter.collection("rooms").doc(ROOM_CODE).collection("players").doc("hunter1")
+        .set(validPlayerData("hunter1", "Alex", "HUNTER", true))
+    );
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).update({
+        memberUids: ["hunter1", "hider1"],
+        updatedAt: tsNow(),
+      })
+    );
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).collection("players").doc("hider1")
+        .set(validPlayerData("hider1", "Marta", "HIDER", false))
+    );
+
+    const generalLockHider = hider.collection("rooms").doc(ROOM_CODE).collection("walkieState").doc("GENERAL");
+    const generalLockHunter = hunter.collection("rooms").doc(ROOM_CODE).collection("walkieState").doc("GENERAL");
+
+    // Hider acquires GENERAL floor lock
+    await assertSucceeds(
+      generalLockHider.set({
+        channel: "GENERAL",
+        speakerUid: "hider1",
+        speakerName: "Marta",
+        speakerRole: "HIDER",
+        updatedAt: tsNow(),
+      })
+    );
+
+    // Hunter CANNOT steal active lock while hider holds it (neither set nor update)
+    await assertFails(
+      generalLockHunter.update({
+        channel: "GENERAL",
+        speakerUid: "hunter1",
+        speakerName: "Alex",
+        speakerRole: "HUNTER",
+        updatedAt: tsNow(),
+      })
+    );
+
+    // Hider releases lock
+    await assertSucceeds(
+      generalLockHider.update({
+        speakerUid: "",
+        speakerName: "",
+        updatedAt: tsNow(),
+      })
+    );
+
+    // Now hunter CAN acquire the free lock
+    await assertSucceeds(
+      generalLockHunter.update({
+        speakerUid: "hunter1",
+        speakerName: "Alex",
+        speakerRole: "HUNTER",
+        updatedAt: tsNow(),
+      })
+    );
+
+    // Simulate stale lock (>12s old) and verify hider CAN reclaim it
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await adminDb.collection("rooms").doc(ROOM_CODE).collection("walkieState").doc("GENERAL").update({
+        updatedAt: new Date(Date.now() - 15000),
+      });
+    });
+    await assertSucceeds(
+      generalLockHider.update({
+        speakerUid: "hider1",
+        speakerName: "Marta",
+        speakerRole: "HIDER",
+        updatedAt: tsNow(),
+      })
+    );
+
+    // Team lock privacy: hider creates TEAM_HIDER, hunter cannot read it
+    const teamHiderLock = hider.collection("rooms").doc(ROOM_CODE).collection("walkieState").doc("TEAM_HIDER");
+    await assertSucceeds(
+      teamHiderLock.set({
+        channel: "TEAM",
+        team: "HIDER",
+        speakerUid: "hider1",
+        speakerName: "Marta",
+        speakerRole: "HIDER",
+        updatedAt: tsNow(),
+      })
+    );
+    await assertFails(
+      hunter.collection("rooms").doc(ROOM_CODE).collection("walkieState").doc("TEAM_HIDER").get()
+    );
+  });
+
+  it("enforces proximity compass 2/3 match cutoff and reply privacy", async () => {
+    const host = testEnv.authenticatedContext("hunter1").firestore();
+    const hider = testEnv.authenticatedContext("hider1").firestore();
+
+    await assertSucceeds(host.collection("rooms").doc(ROOM_CODE).set(validRoomData("hunter1")));
+    await assertSucceeds(
+      host.collection("rooms").doc(ROOM_CODE).collection("players").doc("hunter1")
+        .set(validPlayerData("hunter1", "Alex", "HUNTER", true))
+    );
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).update({
+        memberUids: ["hunter1", "hider1"],
+        updatedAt: tsNow(),
+      })
+    );
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).collection("players").doc("hider1")
+        .set(validPlayerData("hider1", "Marta", "HIDER", false))
+    );
+    await assertSucceeds(
+      host.collection("rooms").doc(ROOM_CODE).update({
+        phase: "SEEKING",
+        seekingElapsedSeconds: 600,
+        updatedAt: tsNow(),
+      })
+    );
+
+    // Before 2/3 (600 < 1200): hunter CAN trigger compass
+    await assertSucceeds(
+      host.collection("rooms").doc(ROOM_CODE).update({
+        lastCompassId: 1001,
+        lastCompassBy: "Alex",
+        lastCompassUid: "hunter1",
+        lastCompassLat: 40.4168,
+        lastCompassLng: -3.7038,
+        lastCompassExpiresAtMs: Date.now() + 20000,
+        updatedAt: tsNow(),
+      })
+    );
+
+    // Hider writes compass reply; hunter can read it
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).collection("compassReplies").doc("1001_hider1").set({
+        requestId: 1001,
+        hiderUid: "hider1",
+        bearingDeg: 132.5,
+        distanceMeters: 48.2,
+        createdAt: tsNow(),
+      })
+    );
+    await assertSucceeds(
+      host.collection("rooms").doc(ROOM_CODE).collection("compassReplies").doc("1001_hider1").get()
+    );
+
+    // After 2/3 (1200 >= 1200): non-host hunter CANNOT trigger compass
+    const hunter2 = testEnv.authenticatedContext("hunter2").firestore();
+    await assertSucceeds(
+      host.collection("rooms").doc(ROOM_CODE).update({
+        memberUids: ["hunter1", "hider1", "hunter2"],
+        seekingElapsedSeconds: 1200,
+        updatedAt: tsNow(),
+      })
+    );
+    await assertSucceeds(
+      host.collection("rooms").doc(ROOM_CODE).collection("players").doc("hunter2")
+        .set(validPlayerData("hunter2", "Luis", "HUNTER", false))
+    );
+    await assertFails(
+      hunter2.collection("rooms").doc(ROOM_CODE).update({
+        lastCompassId: 1002,
+        lastCompassBy: "Luis",
+        lastCompassUid: "hunter2",
+        lastCompassLat: 40.4168,
+        lastCompassLng: -3.7038,
+        lastCompassExpiresAtMs: Date.now() + 20000,
+        updatedAt: tsNow(),
+      })
+    );
+  });
+
+  it("hides hiders inside active stealth circle during radar reveal", async () => {
+    const hunter = testEnv.authenticatedContext("hunter1").firestore();
+    const hider = testEnv.authenticatedContext("hider1").firestore();
+
+    await assertSucceeds(hunter.collection("rooms").doc(ROOM_CODE).set(validRoomData("hunter1")));
+    await assertSucceeds(
+      hunter.collection("rooms").doc(ROOM_CODE).collection("players").doc("hunter1")
+        .set(validPlayerData("hunter1", "Alex", "HUNTER", true))
+    );
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).update({
+        memberUids: ["hunter1", "hider1"],
+        updatedAt: tsNow(),
+      })
+    );
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).collection("players").doc("hider1")
+        .set(validPlayerData("hider1", "Marta", "HIDER", false))
+    );
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).collection("positions").doc("hider1")
+        .set(validPositionData("hider1", "HIDER", 40.4168, -3.7038, false, true))
+    );
+
+    await assertSucceeds(
+      hunter.collection("rooms").doc(ROOM_CODE).update({
+        phase: "SEEKING",
+        revealActive: true,
+        stealthZonePresent: true,
+        stealthZoneActive: true,
+        stealthZoneLat: 40.4168,
+        stealthZoneLng: -3.7038,
+        stealthZoneRadiusMeters: 35,
+        stealthZoneRevealCycle: 0,
+        updatedAt: tsNow(),
+      })
+    );
+
+    // Hunter CANNOT read stealth-shielded hider even while revealActive == true
+    await assertFails(
+      hunter.collection("rooms").doc(ROOM_CODE).collection("positions").doc("hider1").get()
+    );
+    // Hider can still read own position
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).collection("positions").doc("hider1").get()
+    );
+    // Query filtered to inStealthZone == false succeeds
+    await assertSucceeds(
+      hunter.collection("rooms").doc(ROOM_CODE).collection("positions")
+        .where("inStealthZone", "==", false).get()
+    );
+  });
+
+  it("controls GPS multi-clone decoy burst visibility for hunters", async () => {
+    const hunter = testEnv.authenticatedContext("hunter1").firestore();
+    const hider = testEnv.authenticatedContext("hider1").firestore();
+
+    await assertSucceeds(hunter.collection("rooms").doc(ROOM_CODE).set(validRoomData("hunter1")));
+    await assertSucceeds(
+      hunter.collection("rooms").doc(ROOM_CODE).collection("players").doc("hunter1")
+        .set(validPlayerData("hunter1", "Alex", "HUNTER", true))
+    );
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).update({
+        memberUids: ["hunter1", "hider1"],
+        updatedAt: tsNow(),
+      })
+    );
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).collection("players").doc("hider1")
+        .set(validPlayerData("hider1", "Marta", "HIDER", false))
+    );
+
+    const points = Array.from({ length: 10 }, (_, i) => ({
+      lat: 40.4168 + i * 0.0002,
+      lng: -3.7038 + i * 0.0002,
+    }));
+
+    // Armed for next radar (showNow=false, revealActive=false): hunter CANNOT peek yet
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).collection("decoyBursts").doc("hider1").set({
+        ownerUid: "hider1",
+        ownerName: "Marta",
+        armed: true,
+        showNow: false,
+        activeUntilMs: 0,
+        points,
+        updatedAt: tsNow(),
+      })
+    );
+    await assertFails(
+      hunter.collection("rooms").doc(ROOM_CODE).collection("decoyBursts").doc("hider1").get()
+    );
+
+    // When reveal opens, hunter CAN read armed decoys
+    await assertSucceeds(
+      hunter.collection("rooms").doc(ROOM_CODE).update({
+        phase: "SEEKING",
+        revealActive: true,
+        updatedAt: tsNow(),
+      })
+    );
+    await assertSucceeds(
+      hunter.collection("rooms").doc(ROOM_CODE).collection("decoyBursts").doc("hider1").get()
+    );
+
+    // Hider can announce multi-clone trigger on room doc
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).update({
+        lastMultiCloneId: 5001,
+        lastMultiCloneAtMs: Date.now(),
+        updatedAt: tsNow(),
+      })
+    );
+  });
+
+  it("controls map coin spawning, claiming, and tactical shop events", async () => {
+    const host = testEnv.authenticatedContext("hunter1").firestore();
+    const hider = testEnv.authenticatedContext("hider1").firestore();
+    const stranger = testEnv.authenticatedContext("stranger").firestore();
+
+    await assertSucceeds(host.collection("rooms").doc(ROOM_CODE).set(validRoomData("hunter1")));
+    await assertSucceeds(
+      host.collection("rooms").doc(ROOM_CODE).collection("players").doc("hunter1")
+        .set(validPlayerData("hunter1", "Alex", "HUNTER", true))
+    );
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).update({
+        memberUids: ["hunter1", "hider1"],
+        updatedAt: tsNow(),
+      })
+    );
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).collection("players").doc("hider1")
+        .set(validPlayerData("hider1", "Marta", "HIDER", false))
+    );
+    await assertSucceeds(
+      host.collection("rooms").doc(ROOM_CODE).update({
+        phase: "SEEKING",
+        invertedShrinkActive: true,
+        flashShrinkEnabled: true,
+        flashShrinkTriggerAtSec: 300,
+        updatedAt: tsNow(),
+      })
+    );
+
+    const coinData = {
+      lat: 40.4172,
+      lng: -3.7042,
+      value: 1,
+      spawnedAtMs: Date.now(),
+      createdAt: tsNow(),
+    };
+    // Non-host CANNOT spawn coins
+    await assertFails(
+      hider.collection("rooms").doc(ROOM_CODE).collection("coins").doc("c1").set(coinData)
+    );
+    // Host CAN spawn coins
+    await assertSucceeds(
+      host.collection("rooms").doc(ROOM_CODE).collection("coins").doc("c1").set(coinData)
+    );
+    // Stranger CANNOT read coins
+    await assertFails(
+      stranger.collection("rooms").doc(ROOM_CODE).collection("coins").doc("c1").get()
+    );
+    // Member CAN read and claim (delete) coin + increment own coins
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).collection("coins").doc("c1").get()
+    );
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).collection("coins").doc("c1").delete()
+    );
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).collection("players").doc("hider1").update({
+        coins: 2,
+        updatedAt: tsNow(),
+      })
+    );
+
+    // Member invokes shop event (e.g. Flash Shrink + Radar Blackout)
+    await assertSucceeds(
+      hider.collection("rooms").doc(ROOM_CODE).update({
+        flashShrinkBonusProgress: 0.2,
+        lastFlashShrinkId: 7001,
+        lastFlashShrinkBy: "Marta",
+        lastShopEventId: 7001,
+        lastShopEventBy: "Marta",
+        lastShopEventLabel: "Cierre Relámpago",
+        updatedAt: tsNow(),
+      })
+    );
+    // Reject decreasing flashShrinkBonusProgress from non-host
+    await assertFails(
+      hider.collection("rooms").doc(ROOM_CODE).update({
+        flashShrinkBonusProgress: 0.05,
+        lastShopEventId: 7002,
+        lastShopEventBy: "Marta",
+        lastShopEventLabel: "Hack",
+        updatedAt: tsNow(),
+      })
+    );
   });
 });

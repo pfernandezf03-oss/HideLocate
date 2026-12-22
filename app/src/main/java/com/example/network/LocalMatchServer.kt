@@ -412,65 +412,83 @@ class LocalMatchServer(
 
         private fun buildEmbeddedWebClientHtml(): String = """
 <!doctype html>
-<html lang="es">
+<html lang="es" data-theme="dark">
 <head>
 <meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"/>
-<title>HideLocate</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"/>
+<title>HideLocate Web (Local)</title>
 <style>
-  body{margin:0;background:#0B1218;color:#EBF4F6;font-family:system-ui,-apple-system,sans-serif;}
-  .wrap{max-width:480px;margin:0 auto;padding:18px;}
-  .card{background:#131E27;border:1px solid #223544;border-radius:18px;padding:16px;margin-bottom:14px;}
-  h1{margin:0 0 6px;font-size:24px;color:#3DF59F;}
-  .sub{font-size:13px;color:#93A8B8;margin:0 0 12px;}
-  input,select,button{width:100%;box-sizing:border-box;border-radius:12px;border:1px solid #2B4254;padding:12px;font-size:16px;margin-top:8px;}
-  input,select{background:#0D161D;color:#EBF4F6;}
-  button{background:#3DF59F;color:#062115;font-weight:700;border:none;cursor:pointer;}
-  button.danger{background:#FF4F5E;color:#fff;}
-  button.sec{background:#1D2E3B;color:#EBF4F6;border:1px solid #30495C;}
-  .timer{font-family:monospace;font-size:40px;font-weight:800;letter-spacing:1px;text-align:center;margin:8px 0;}
+  :root{--bg:#0B1117;--surface:#121B23;--high:#192631;--line:#263947;--text:#EAF2F6;--muted:#8DA3B5;--green:#35E694;--ongreen:#042616;--amber:#FFB020;--coral:#FF5263;--cyan:#3BC8FA;}
+  html[data-theme="light"]{--bg:#F3F6F8;--surface:#FFFFFF;--high:#E8EFF3;--line:#CBD8E0;--text:#101D26;--muted:#536979;--green:#0A9B64;--ongreen:#FFFFFF;--amber:#C47A00;--coral:#D92B44;--cyan:#007AB8;}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,sans-serif;}
+  .wrap{max-width:480px;margin:0 auto;padding:16px 16px 28px;}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:16px;margin-bottom:12px;}
+  .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;}
+  h1{margin:0;font-size:22px;color:var(--green);}
+  .sub{font-size:13px;color:var(--muted);margin:4px 0 10px;}
+  input,select,button{width:100%;min-height:48px;border-radius:12px;border:1px solid var(--line);padding:10px 12px;font-size:15px;margin-top:8px;font-family:inherit;}
+  input,select{background:var(--bg);color:var(--text);}
+  button{background:var(--green);color:var(--ongreen);font-weight:700;border:none;cursor:pointer;}
+  button.danger{background:var(--coral);color:#fff;}
+  button.sec{background:var(--high);color:var(--text);border:1px solid var(--line);}
+  button.cyan{background:var(--cyan);color:#041A24;}
+  .icon{width:48px;height:48px;margin-top:0;padding:0;border-radius:999px;background:var(--surface);color:var(--text);border:1px solid var(--line);}
+  .timer{font-family:ui-monospace,monospace;font-size:38px;font-weight:800;letter-spacing:1px;text-align:center;margin:6px 0;}
   .badge{display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;}
-  .hiding{background:#FFB02033;color:#FFB020;}
-  .reveal{background:#FF4F5E33;color:#FF4F5E;}
-  .seeking{background:#3DF59F22;color:#3DF59F;}
-  .meeting{background:#38BDF822;color:#38BDF8;border:1px solid #38BDF855;padding:10px;border-radius:12px;font-size:13px;margin-top:8px;}
-  .row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #1E2F3C;}
+  .hiding{background:#FFB02026;color:var(--amber);}
+  .reveal{background:#FF526326;color:var(--coral);}
+  .seeking{background:#35E69422;color:var(--green);}
+  .meeting{background:#3BC8FA22;color:var(--cyan);border:1px solid #3BC8FA55;padding:10px;border-radius:12px;font-size:13px;margin-top:8px;}
+  .row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);}
   .row:last-child{border-bottom:none;}
+  .chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;margin-bottom:8px;}
+  .chips button{width:auto;min-height:40px;margin-top:0;padding:6px 12px;border-radius:999px;font-size:13px;white-space:nowrap;}
   .tabs{display:flex;gap:8px;margin-bottom:8px;}
-  .tabs button{margin-top:0;padding:8px;}
-  .chatbox{max-height:200px;overflow-y:auto;background:#091015;border:1px solid #223544;border-radius:12px;padding:8px;margin-bottom:8px;}
-  .msg{background:#16242F;border-radius:10px;padding:6px 10px;margin-bottom:6px;font-size:14px;}
-  .msg.mine{background:#163829;border:1px solid #3DF59F55;}
-  .msg small{color:#93A8B8;display:block;font-size:11px;margin-bottom:2px;}
+  .tabs button{margin-top:0;min-height:42px;}
+  .chatbox{max-height:190px;overflow-y:auto;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:8px;margin-bottom:8px;}
+  .msg{background:var(--high);border-radius:10px;padding:6px 10px;margin-bottom:6px;font-size:14px;}
+  .msg.mine{background:#35E69422;border:1px solid var(--green);}
+  .msg small{color:var(--muted);display:block;font-size:11px;margin-bottom:2px;}
   .chatrow{display:flex;gap:6px;align-items:center;}
   .chatrow input{margin-top:0;flex:1;}
-  .chatrow button{margin-top:0;width:auto;padding:12px 14px;}
+  .chatrow button{margin-top:0;width:auto;padding:10px 14px;}
   .hide{display:none;}
-  canvas{width:100%;height:260px;background:#091015;border-radius:14px;border:1px solid #223544;}
+  canvas{width:100%;height:260px;background:var(--bg);border-radius:14px;border:1px solid var(--line);touch-action:none;}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="card" id="joinCard">
+  <div class="top">
     <h1>HideLocate</h1>
-    <p class="sub">Conexión directa sin servidor externo (red local)</p>
+    <button class="icon" id="themeBtn" onclick="toggleTheme()" aria-label="Cambiar tema">◐</button>
+  </div>
+  <div class="card" id="joinCard">
+    <p class="sub">Red local · Admite varios jugadores en este móvil</p>
     <label>Tu nombre</label>
     <input id="nameInput" maxlength="20" placeholder="Ej. Marta"/>
     <label style="display:block;margin-top:10px;">Rol</label>
-    <select id="roleInput">
-      <option value="HIDER">Escondido</option>
-      <option value="HUNTER">Cazador</option>
-    </select>
+    <select id="roleInput"><option value="HIDER">Escondido</option><option value="HUNTER">Cazador</option></select>
     <label style="display:block;margin-top:10px;">Código de sala (5 dígitos)</label>
     <input id="codeInput" maxlength="5" inputmode="numeric" style="font-family:monospace;letter-spacing:4px;font-size:20px;text-align:center;"/>
+    <div style="margin-top:10px;padding:10px;border-radius:12px;background:var(--high);border:1px solid var(--line);">
+      <b style="font-size:13px;">¿Juega alguien más en este móvil?</b>
+      <div style="display:flex;gap:6px;margin-top:6px;">
+        <input id="extraName" maxlength="20" placeholder="Ej. Leo" style="margin-top:0;flex:1;"/>
+        <select id="extraRole" style="margin-top:0;width:118px;"><option value="HIDER">Escondido</option><option value="HUNTER">Cazador</option></select>
+      </div>
+      <button class="cyan" style="margin-top:8px;min-height:42px;" onclick="queueExtra()">Añadir a este móvil</button>
+      <div id="extraList" style="margin-top:6px;font-size:13px;"></div>
+    </div>
     <button onclick="joinGame()">Entrar a la partida</button>
-    <p id="joinErr" style="color:#FF4F5E;font-size:13px;"></p>
+    <p id="joinErr" style="color:var(--coral);font-size:13px;"></p>
   </div>
   <div id="gameView" class="hide">
+    <div id="switcherRow" class="chips hide"></div>
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <span id="phaseBadge" class="badge hiding">EN ESPERA</span>
-        <span id="roomTag" style="font-family:monospace;color:#93A8B8;"></span>
+        <span id="roomTag" style="font-family:monospace;color:var(--muted);"></span>
       </div>
       <div class="timer" id="mainTimer">05:00</div>
       <p id="statusLine" class="sub" style="text-align:center;margin:0;"></p>
@@ -481,7 +499,7 @@ class LocalMatchServer(
       <p id="gpsLine" class="sub" style="margin:8px 0 0;">GPS: esperando permiso...</p>
     </div>
     <div class="card">
-      <b>Chat (texto y voz)</b>
+      <b>Chat</b>
       <div class="tabs" style="margin-top:8px;">
         <button id="tabGen" onclick="setChannel('GENERAL')">General</button>
         <button id="tabTeam" class="sec" onclick="setChannel('TEAM')">Equipo</button>
@@ -490,9 +508,7 @@ class LocalMatchServer(
       <div class="chatrow">
         <input id="chatInput" maxlength="280" placeholder="Escribe un mensaje..." onkeydown="if(event.key==='Enter')sendText()"/>
         <button onclick="sendText()">Enviar</button>
-        <button id="micBtn" class="sec" onclick="toggleVoice()">Voz</button>
       </div>
-      <p id="voiceHint" class="sub" style="margin:6px 0 0;"></p>
     </div>
     <div class="card" id="playersCard"></div>
     <button id="alarmBtn" class="sec hide" onclick="triggerAlarm()">Activar Alarma Sonora</button>
@@ -504,12 +520,22 @@ const qs=new URLSearchParams(location.search);
 document.getElementById('codeInput').value=(qs.get('code')||'').toUpperCase();
 let myId=localStorage.getItem('egps_uid')||('web_'+Math.random().toString(36).slice(2,10));
 localStorage.setItem('egps_uid',myId);
-let joined=false, myRole='HIDER', lastState=null, lastSeenAlarmId=0, myPos=null;
+let activeId=myId, localPlayers=[{id:myId,name:'Jugador',role:'HIDER'}], extraQueue=[];
+let joined=false, lastState=null, lastSeenAlarmId=0, myPos=null;
 let chatChannel='GENERAL', chatMsgs=[], chatSeq=0;
-let mediaRec=null, audioChunks=[], recStart=0;
+function applyTheme(t){document.documentElement.setAttribute('data-theme',t);localStorage.setItem('hl_local_theme',t);}
+function toggleTheme(){applyTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark');}
+applyTheme(localStorage.getItem('hl_local_theme')||'dark');
 function esc(t){return String(t).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function fmt(s){s=Math.max(0,s|0);var h=Math.floor(s/3600),m=Math.floor((s%3600)/60),sc=s%60;return h>0?(h+':'+String(m).padStart(2,'0')+':'+String(sc).padStart(2,'0')):(String(m).padStart(2,'0')+':'+String(sc).padStart(2,'0'));}
-function distM(a,b){var R=6371000,dLat=(b.lat-a.lat)*Math.PI/180,dLng=(b.lng-a.lng)*Math.PI/180;var h=Math.sin(dLat/2)**2+Math.cos(a.lat*Math.PI/180)*Math.cos(b.lat*Math.PI/180)*Math.sin(dLng/2)**2;return 2*R*Math.atan2(Math.sqrt(h),Math.sqrt(Math.max(0,1-h)));}
+function queueExtra(){
+  const n=document.getElementById('extraName').value.trim();
+  const r=document.getElementById('extraRole').value;
+  if(!n||extraQueue.length>=6)return;
+  extraQueue.push({id:myId+'_c'+(extraQueue.length+1),name:n,role:r});
+  document.getElementById('extraName').value='';
+  document.getElementById('extraList').innerHTML=extraQueue.map(x=>'<div>• '+esc(x.name)+' ('+(x.role==='HUNTER'?'Cazador':'Escondido')+')</div>').join('');
+}
 function setChannel(ch){
   chatChannel=ch;
   document.getElementById('tabGen').className=ch==='GENERAL'?'':'sec';
@@ -517,210 +543,147 @@ function setChannel(ch){
   renderChat();
 }
 function playLoudSiren(){
-  try{
-    var AC=window.AudioContext||window.webkitAudioContext;
-    var ctx=new AC();
-    for(var i=0;i<5;i++){
-      var o=ctx.createOscillator(),g=ctx.createGain();
-      o.type='sawtooth';o.frequency.value=i%2===0?920:640;
-      g.gain.value=0.35;o.connect(g);g.connect(ctx.destination);
-      o.start(ctx.currentTime+i*0.45);o.stop(ctx.currentTime+i*0.45+0.38);
-    }
-  }catch(e){}
-  if(navigator.vibrate)navigator.vibrate([400,150,400,150,600]);
+  try{var AC=window.AudioContext||window.webkitAudioContext,ctx=new AC();for(var i=0;i<5;i++){var o=ctx.createOscillator(),g=ctx.createGain();o.type='sawtooth';o.frequency.value=i%2===0?920:640;g.gain.value=0.3;o.connect(g);g.connect(ctx.destination);o.start(ctx.currentTime+i*0.42);o.stop(ctx.currentTime+i*0.42+0.35);}}catch(e){}
+  if(navigator.vibrate)navigator.vibrate([350,150,350,150,500]);
 }
 async function joinGame(){
   const name=document.getElementById('nameInput').value.trim()||'Jugador';
-  myRole=document.getElementById('roleInput').value;
+  const role=document.getElementById('roleInput').value;
   const code=document.getElementById('codeInput').value.trim().toUpperCase();
-  const r=await fetch('/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:myId,name,role:myRole,code})});
+  const r=await fetch('/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:myId,name,role,code})});
   const d=await r.json();
   if(!r.ok){document.getElementById('joinErr').textContent=d.error||'Error';return;}
-  joined=true;
+  localPlayers=[{id:myId,name,role}];
+  for(const ex of extraQueue){
+    const er=await fetch('/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:ex.id,name:ex.name,role:ex.role,code})});
+    if(er.ok)localPlayers.push(ex);
+  }
+  activeId=myId; joined=true;
   document.getElementById('joinCard').classList.add('hide');
   document.getElementById('gameView').classList.remove('hide');
-  startGps();
-  poll();
-  setInterval(poll,2000);
+  startGps(); poll(); setInterval(poll,2000);
 }
 function startGps(){
-  if(!navigator.geolocation){document.getElementById('gpsLine').textContent='Este navegador no soporta GPS';return;}
+  if(!navigator.geolocation){document.getElementById('gpsLine').textContent='GPS no disponible';return;}
   navigator.geolocation.watchPosition(p=>{
     myPos={lat:p.coords.latitude,lng:p.coords.longitude};
     document.getElementById('gpsLine').textContent='GPS activo (±'+Math.round(p.coords.accuracy)+' m)';
-    fetch('/api/location',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:myId,lat:p.coords.latitude,lng:p.coords.longitude,accuracyMeters:p.coords.accuracy})}).catch(()=>{});
-  },()=>{document.getElementById('gpsLine').textContent='Activa el permiso de ubicación en el navegador';},{enableHighAccuracy:true,maximumAge:2000});
+    localPlayers.forEach(lp=>{
+      fetch('/api/location',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:lp.id,lat:p.coords.latitude,lng:p.coords.longitude,accuracyMeters:p.coords.accuracy})}).catch(()=>{});
+    });
+  },()=>{document.getElementById('gpsLine').textContent='Activa el permiso de ubicación';},{enableHighAccuracy:true,maximumAge:2000});
 }
 async function sendText(){
-  const inp=document.getElementById('chatInput');
-  const txt=inp.value.trim();
-  if(!txt)return;
-  inp.value='';
-  await fetch('/api/chat/text',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:myId,channel:chatChannel,text:txt})});
+  const inp=document.getElementById('chatInput'),txt=inp.value.trim();
+  if(!txt)return; inp.value='';
+  await fetch('/api/chat/text',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:activeId,channel:chatChannel,text:txt})});
   pollChat();
-}
-async function toggleVoice(){
-  const btn=document.getElementById('micBtn'),hint=document.getElementById('voiceHint');
-  if(mediaRec && mediaRec.state==='recording'){
-    mediaRec.stop();
-    btn.textContent='Voz';
-    btn.className='sec';
-    hint.textContent='';
-    return;
-  }
-  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
-    hint.textContent='Tu navegador no permite grabar voz aquí (HTTP local). Usa la app Android para voz.';
-    return;
-  }
-  try{
-    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
-    audioChunks=[];
-    recStart=Date.now();
-    mediaRec=new MediaRecorder(stream);
-    mediaRec.ondataavailable=e=>{if(e.data.size>0)audioChunks.push(e.data);};
-    mediaRec.onstop=async()=>{
-      const blob=new Blob(audioChunks,{type:mediaRec.mimeType||'audio/webm'});
-      const dur=Math.max(500,Date.now()-recStart);
-      stream.getTracks().forEach(t=>t.stop());
-      await fetch('/api/chat/voice?uid='+encodeURIComponent(myId)+'&channel='+chatChannel+'&dur='+dur,{method:'POST',headers:{'Content-Type':blob.type||'audio/webm'},body:blob});
-      pollChat();
-    };
-    mediaRec.start();
-    btn.textContent='Stop';
-    btn.className='danger';
-    hint.textContent='Grabando nota de voz... toca Stop para enviar';
-  }catch(e){
-    hint.textContent='Permiso de micrófono denegado.';
-  }
 }
 async function pollChat(){
   try{
-    const r=await fetch('/api/chat?uid='+encodeURIComponent(myId)+'&since='+chatSeq);
+    const r=await fetch('/api/chat?uid='+encodeURIComponent(activeId)+'&since='+chatSeq);
     const d=await r.json();
-    if(d.messages && d.messages.length){
-      d.messages.forEach(m=>{
-        if(!chatMsgs.find(x=>x.id===m.id))chatMsgs.push(m);
-        if(m.seq>chatSeq)chatSeq=m.seq;
-      });
-      renderChat();
-    }
+    if(d.messages&&d.messages.length){d.messages.forEach(m=>{if(!chatMsgs.find(x=>x.id===m.id))chatMsgs.push(m);if(m.seq>chatSeq)chatSeq=m.seq;});renderChat();}
   }catch(e){}
 }
 function renderChat(){
   const box=document.getElementById('chatBox');
   const filtered=chatMsgs.filter(m=>m.channel===chatChannel);
-  if(!filtered.length){box.innerHTML='<p class="sub" style="margin:6px;">Sin mensajes en este canal todavía.</p>';return;}
+  if(!filtered.length){box.innerHTML='<p class="sub" style="margin:6px;">Sin mensajes todavía.</p>';return;}
   box.innerHTML=filtered.map(function(m){
-    var mine=m.senderId===myId;
+    var mine=localPlayers.some(lp=>lp.id===m.senderId);
     var role=m.senderRole==='HUNTER'?'Cazador':'Escondido';
-    var content=m.type==='VOICE'
-      ?('<audio controls style="width:100%;height:34px;" src="/api/chat/audio?id='+encodeURIComponent(m.id)+'&uid='+encodeURIComponent(myId)+'"></audio>')
-      :esc(m.text);
-    return '<div class="msg'+(mine?' mine':'')+'"><small>'+esc(m.senderName)+' · '+role+'</small>'+content+'</div>';
+    return '<div class="msg'+(mine?' mine':'')+'"><small>'+esc(m.senderName)+' · '+role+'</small>'+esc(m.text||'')+'</div>';
   }).join('');
   box.scrollTop=box.scrollHeight;
 }
 async function markFound(){
-  if(!confirm('¿Confirmas que te han encontrado?'))return;
-  await fetch('/api/found',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:myId,found:true})});
+  const me=localPlayers.find(x=>x.id===activeId)||localPlayers[0];
+  if(!confirm('¿Confirmas que han encontrado a '+me.name+'?'))return;
+  await fetch('/api/found',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:activeId,found:true})});
   poll();
 }
 async function triggerAlarm(){
-  await fetch('/api/powerup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:myId})});
+  await fetch('/api/powerup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:activeId})});
   poll();
 }
 async function poll(){
   if(!joined)return;
-  try{
-    const r=await fetch('/api/state?uid='+encodeURIComponent(myId));
-    lastState=await r.json();
-    render(lastState);
-    pollChat();
-  }catch(e){}
+  try{const r=await fetch('/api/state?uid='+encodeURIComponent(activeId));lastState=await r.json();render(lastState);pollChat();}catch(e){}
 }
 function render(s){
   const badge=document.getElementById('phaseBadge');
   document.getElementById('roomTag').textContent='SALA '+s.roomCode;
-  if(s.revealActive){badge.className='badge reveal';badge.textContent='RADAR ACTIVO · '+s.revealRemainingSeconds+'s';}
+  if(s.revealActive){badge.className='badge reveal';badge.textContent='RADAR · '+s.revealRemainingSeconds+'s';}
   else if(s.phase==='HIDING'){badge.className='badge hiding';badge.textContent='ESCONDITE';}
   else if(s.phase==='SEEKING'){badge.className='badge seeking';badge.textContent='BÚSQUEDA';}
   else if(s.phase==='FINISHED'){badge.className='badge reveal';badge.textContent='FINALIZADA';}
   else{badge.className='badge seeking';badge.textContent='EN ESPERA';}
   document.getElementById('mainTimer').textContent=fmt(s.phaseRemainingSeconds);
-  const me=s.players.find(p=>p.id===myId);
+  const sw=document.getElementById('switcherRow');
+  sw.classList.toggle('hide',localPlayers.length<=1);
+  if(localPlayers.length>1){
+    sw.innerHTML=localPlayers.map(lp=>'<button class="'+(lp.id===activeId?'':'sec')+'" onclick="activeId=\''+esc(lp.id)+'\';render(lastState)">'+esc(lp.name)+'</button>').join('');
+  }
+  const me=s.players.find(p=>p.id===activeId);
   if(me)document.getElementById('tabTeam').textContent='Equipo ('+(me.role==='HUNTER'?'Caz.':'Esc.')+')';
-  if(s.lastAlarmId && s.lastAlarmId>lastSeenAlarmId){
-    lastSeenAlarmId=s.lastAlarmId;
-    if(me && me.role==='HIDER' && !me.found){
-      playLoudSiren();
-      alert('¡ALARMA SONORA ACTIVADA por '+s.lastAlarmBy+'!');
-    }
-  }
-  const sepWarn=(me && me.role==='HUNTER' && me.separatedFromHunters && s.rules.hunterSeparationEnabled)?' · ¡Demasiado lejos del equipo ('+Math.round(me.maxHunterDistanceMeters)+' m)!':'';
-  const msg=(s.phase==='FINISHED'?(s.winner==='HUNTERS'?'¡Ganan los cazadores!':'¡Ganan los escondidos!'):
-    (s.revealActive?'Ubicaciones visibles en tiempo real':(s.phase==='SEEKING'?'Próximo radar en '+fmt(s.nextRevealInSeconds):'Tiempo para esconderse')))+sepWarn;
-  document.getElementById('statusLine').textContent=msg;
-  const mb=document.getElementById('meetingBanner');
-  if(s.area.meetingZoneEnabled && s.area.meetingPoint && (s.phase==='LOBBY' || s.phase==='FINISHED' || (me && me.found))){
-    let txt='Zona de reunión: '+esc(s.area.meetingLabel||'Zona de reunión');
-    if(myPos){
-      const dm=distM(myPos,s.area.meetingPoint);
-      txt+=dm<=s.area.meetingRadiusMeters?' · ¡Ya estás en la zona!':' · A '+Math.round(dm)+' m';
-    }
-    mb.textContent=txt;
-    mb.classList.remove('hide');
-  }else{
-    mb.classList.add('hide');
-  }
-  document.getElementById('foundBtn').classList.toggle('hide', !me||me.role!=='HIDER'||me.found||s.phase==='LOBBY'||s.phase==='FINISHED');
+  if(s.lastAlarmId&&s.lastAlarmId>lastSeenAlarmId){lastSeenAlarmId=s.lastAlarmId;if(me&&me.role==='HIDER'&&!me.found){playLoudSiren();alert('¡ALARMA SONORA por '+s.lastAlarmBy+'!');}}
+  document.getElementById('statusLine').textContent=s.phase==='FINISHED'?(s.winner==='HUNTERS'?'¡Ganan los cazadores!':'¡Ganan los escondidos!'):(s.revealActive?'Ubicaciones visibles':(s.phase==='SEEKING'?'Próximo radar en '+fmt(s.nextRevealInSeconds):'Tiempo para esconderse'));
+  const fb=document.getElementById('foundBtn');
+  fb.classList.toggle('hide',!me||me.role!=='HIDER'||me.found||s.phase==='LOBBY'||s.phase==='FINISHED');
+  if(me)fb.textContent=localPlayers.length>1?('Han encontrado a '+me.name):'Me han encontrado';
   const ab=document.getElementById('alarmBtn');
-  const unlockLeft=Math.max(0,(s.rules.soundPowerUpUnlockAfterSeconds||0)-(s.seekingElapsedSeconds||0));
   const showAlarm=me&&me.role==='HUNTER'&&s.rules.soundPowerUpEnabled&&s.phase==='SEEKING'&&s.rules.soundPowerUpUsesPerHunter>0;
-  ab.classList.toggle('hide', !showAlarm);
-  if(showAlarm){
-    if(unlockLeft>0){ab.disabled=true;ab.textContent='Alarma disponible en '+fmt(unlockLeft);}
-    else if(me.powerUpUsesLeft<=0){ab.disabled=true;ab.textContent='Alarma sin usos';}
-    else{ab.disabled=false;ab.textContent='Activar Alarma Sonora ('+me.powerUpUsesLeft+')';}
-  }
+  ab.classList.toggle('hide',!showAlarm);
+  if(showAlarm){ab.disabled=me.powerUpUsesLeft<=0;ab.textContent=me.powerUpUsesLeft>0?'Activar Alarma ('+me.powerUpUsesLeft+')':'Alarma sin usos';}
   document.getElementById('playersCard').innerHTML='<b>Participantes ('+s.players.length+')</b>'+s.players.map(function(p){
-    var role=p.role==='HUNTER'?'Cazador':'Escondido';
-    var col=p.found?'#FF4F5E':((p.outOfZone||p.separatedFromHunters)?'#FFB020':'#3DF59F');
-    var st=p.found?'Encontrado':(p.separatedFromHunters?'Separado':(p.outOfZone?'Fuera de zona':'En juego'));
-    return '<div class="row"><span>'+esc(p.name)+' <small style="color:#93A8B8">'+role+'</small></span><span style="color:'+col+'">'+st+'</span></div>';
+    var col=p.found?'var(--coral)':((p.outOfZone||p.separatedFromHunters)?'var(--amber)':'var(--green)');
+    var st=p.found?'Encontrado':(p.outOfZone?'Fuera de zona':'En juego');
+    return '<div class="row"><span>'+esc(p.name)+' <small style="color:var(--muted)">'+(p.role==='HUNTER'?'Cazador':'Escondido')+'</small></span><span style="color:'+col+'">'+st+'</span></div>';
   }).join('');
   drawRadar(s);
 }
+let radarZoom=1,radarPanX=0,radarPanY=0,radarBound=false;
+function bindRadarGestures(){
+  if(radarBound)return; radarBound=true;
+  const c=document.getElementById('radar'); if(!c)return;
+  let lastDist=0,lastMid=null,lastOne=null,lastTap=0;
+  const dist=(a,b)=>Math.hypot(b.clientX-a.clientX,b.clientY-a.clientY);
+  const mid=(a,b)=>({x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2});
+  const redraw=()=>{if(lastState)drawRadar(lastState);};
+  c.addEventListener('touchstart',e=>{
+    if(e.touches.length===2){e.preventDefault();lastDist=dist(e.touches[0],e.touches[1]);lastMid=mid(e.touches[0],e.touches[1]);lastOne=null;}
+    else if(e.touches.length===1){const now=Date.now();if(now-lastTap<280){radarZoom=1;radarPanX=0;radarPanY=0;redraw();}lastTap=now;lastOne={x:e.touches[0].clientX,y:e.touches[0].clientY};lastDist=0;}
+  },{passive:false});
+  c.addEventListener('touchmove',e=>{
+    if(e.touches.length===2){e.preventDefault();const d=dist(e.touches[0],e.touches[1]),m=mid(e.touches[0],e.touches[1]);if(lastDist>0)radarZoom=Math.max(0.5,Math.min(8,radarZoom*(d/lastDist)));if(lastMid){radarPanX+=m.x-lastMid.x;radarPanY+=m.y-lastMid.y;}lastDist=d;lastMid=m;redraw();}
+    else if(e.touches.length===1&&lastOne){e.preventDefault();radarPanX+=e.touches[0].clientX-lastOne.x;radarPanY+=e.touches[0].clientY-lastOne.y;lastOne={x:e.touches[0].clientX,y:e.touches[0].clientY};redraw();}
+  },{passive:false});
+  c.addEventListener('touchend',()=>{lastDist=0;lastMid=null;lastOne=null;});
+  c.addEventListener('wheel',e=>{e.preventDefault();radarZoom=Math.max(0.5,Math.min(8,radarZoom*(e.deltaY<0?1.15:0.87)));redraw();},{passive:false});
+}
 function drawRadar(s){
+  bindRadarGestures();
   const c=document.getElementById('radar'),ctx=c.getContext('2d'),w=c.width,h=c.height;
-  ctx.clearRect(0,0,w,h);
-  ctx.fillStyle='#091015';ctx.fillRect(0,0,w,h);
-  const cx=w/2,cy=h/2,R=Math.min(w,h)*0.4;
-  ctx.strokeStyle='#1E3240';ctx.lineWidth=1;
-  [0.33,0.66,1].forEach(f=>{ctx.beginPath();ctx.arc(cx,cy,R*f,0,Math.PI*2);ctx.stroke();});
+  const dark=document.documentElement.getAttribute('data-theme')!=='light';
+  ctx.clearRect(0,0,w,h);ctx.fillStyle=dark?'#0B1117':'#EEF3F6';ctx.fillRect(0,0,w,h);
+  const cx=w/2+radarPanX,cy=h/2+radarPanY,R=Math.min(w,h)*0.4*radarZoom;
+  ctx.strokeStyle=dark?'#1E3240':'#C7D5DF';ctx.lineWidth=1;[0.33,0.66,1].forEach(f=>{ctx.beginPath();ctx.arc(cx,cy,R*f,0,Math.PI*2);ctx.stroke();});
   const origin=s.area.center||{lat:40.4168,lng:-3.7038};
   const scale=R/Math.max(80,(s.area.initialRadiusMeters||350)*1.15);
-  function proj(pt){const dx=(pt.lng-origin.lng)*111320*Math.cos(origin.lat*Math.PI/180);const dy=(pt.lat-origin.lat)*111320;return [cx+dx*scale,cy-dy*scale];}
+  function proj(pt){const dx=(pt.lng-origin.lng)*111320*Math.cos(origin.lat*Math.PI/180),dy=(pt.lat-origin.lat)*111320;return [cx+dx*scale,cy-dy*scale];}
   if(s.area.type==='CIRCLE'){
-    const cur=(s.area.initialRadiusMeters+(Math.min(s.area.finalRadiusMeters,s.area.initialRadiusMeters)-s.area.initialRadiusMeters)*(s.area.shrinkEnabled?s.shrinkProgress:0))*scale;
-    ctx.strokeStyle='#3DF59F';ctx.lineWidth=2.5;ctx.beginPath();ctx.arc(cx,cy,cur,0,Math.PI*2);ctx.stroke();
-  }else if(s.area.type==='CUSTOM'&&s.area.polygon&&s.area.polygon.length>=3){
-    ctx.strokeStyle='#3DF59F';ctx.lineWidth=2.5;ctx.beginPath();
-    s.area.polygon.forEach((pt,i)=>{const [x,y]=proj(pt);if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});
-    ctx.closePath();ctx.stroke();
-  }
-  if(s.area.meetingZoneEnabled && s.area.meetingPoint){
-    const [mx,my]=proj(s.area.meetingPoint);
-    const mr=Math.max(10,(s.area.meetingRadiusMeters||30)*scale);
-    ctx.fillStyle='#38BDF833';ctx.beginPath();ctx.arc(mx,my,mr,0,Math.PI*2);ctx.fill();
-    ctx.strokeStyle='#38BDF8';ctx.lineWidth=2;ctx.beginPath();ctx.arc(mx,my,mr,0,Math.PI*2);ctx.stroke();
-    ctx.fillStyle='#38BDF8';ctx.font='10px system-ui';ctx.fillText('REUNIÓN',mx-20,my-mr-4);
+    const prog=s.area.shrinkEnabled?(s.shrinkProgress||0):0;
+    const outer=s.invertedShrinkActive?s.area.initialRadiusMeters:(s.area.initialRadiusMeters+(Math.min(s.area.finalRadiusMeters,s.area.initialRadiusMeters)-s.area.initialRadiusMeters)*prog);
+    ctx.strokeStyle=dark?'#35E694':'#0A9B64';ctx.lineWidth=2.5;ctx.beginPath();ctx.arc(cx,cy,outer*scale,0,Math.PI*2);ctx.stroke();
+    if(s.invertedShrinkActive){const ir=s.area.initialRadiusMeters*0.68*prog*scale;ctx.fillStyle='#FF526333';ctx.beginPath();ctx.arc(cx,cy,ir,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#FF5263';ctx.stroke();}
   }
   s.players.forEach(p=>{
     if(!p.location||p.locationHidden)return;
     const [x,y]=proj(p.location);
-    ctx.fillStyle=p.found?'#6D808E':(p.role==='HUNTER'?'#FF4F5E':'#3DF59F');
+    ctx.fillStyle=p.found?'#6D808E':(p.role==='HUNTER'?'#FF5263':'#35E694');
     ctx.beginPath();ctx.arc(x,y,6,0,Math.PI*2);ctx.fill();
-    ctx.fillStyle='#EBF4F6';ctx.font='11px system-ui';ctx.fillText(p.name,x+8,y+4);
+    ctx.fillStyle=dark?'#EAF2F6':'#101D26';ctx.font='11px system-ui';ctx.fillText(p.name,x+8,y+4);
   });
 }
 </script>

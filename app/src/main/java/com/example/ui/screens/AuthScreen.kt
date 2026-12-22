@@ -62,14 +62,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
-import com.example.ui.theme.HunterCoral
-import com.example.ui.theme.IceText
-import com.example.ui.theme.MutedSlateText
-import com.example.ui.theme.ObsidianBg
-import com.example.ui.theme.RadarGreen
-import com.example.ui.theme.SkyCyan
-import com.example.ui.theme.SlateOutline
-import com.example.ui.theme.SlateSurface
+import com.example.ui.theme.AppPalette
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -166,12 +159,13 @@ fun AuthScreen(
         }
     }
 
+    val palette = AppPalette.current
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.radialGradient(
-                    colors = listOf(Color(0xFF102A24), ObsidianBg, Color(0xFF070C10)),
+                    colors = listOf(palette.bgTopGradient, palette.bg, palette.bgBottomGradient),
                     radius = 900f
                 )
             )
@@ -192,7 +186,7 @@ fun AuthScreen(
                     .fillMaxWidth()
                     .height(220.dp)
                     .clip(RoundedCornerShape(28.dp))
-                    .border(1.dp, RadarGreen.copy(alpha = 0.35f), RoundedCornerShape(28.dp))
+                    .border(1.dp, palette.green.copy(alpha = 0.35f), RoundedCornerShape(28.dp))
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_hero_radar_1797618709314),
@@ -211,8 +205,8 @@ fun AuthScreen(
                 )
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = ObsidianBg.copy(alpha = 0.78f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, RadarGreen.copy(alpha = 0.45f)),
+                    color = Color(0xFF0B1117).copy(alpha = 0.78f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF35E694).copy(alpha = 0.45f)),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(14.dp)
@@ -226,12 +220,12 @@ fun AuthScreen(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(RadarGreen)
+                                .background(Color(0xFF35E694))
                         )
                         Text(
                             text = "RADAR GPS EN VIVO",
                             style = MaterialTheme.typography.labelSmall,
-                            color = RadarGreen
+                            color = Color(0xFF35E694)
                         )
                     }
                 }
@@ -243,12 +237,12 @@ fun AuthScreen(
                     Text(
                         text = "HideLocate",
                         style = MaterialTheme.typography.displayLarge,
-                        color = IceText
+                        color = Color(0xFFEAF2F6)
                     )
                     Text(
                         text = "Juega por todo un centro comercial o ciudad sin límite de distancia",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = IceText.copy(alpha = 0.88f)
+                        color = Color(0xFFEAF2F6).copy(alpha = 0.88f)
                     )
                 }
             }
@@ -257,8 +251,8 @@ fun AuthScreen(
 
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = SlateSurface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, SlateOutline),
+                color = palette.surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, palette.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -267,17 +261,17 @@ fun AuthScreen(
                 ) {
                     AuthFeatureRow(
                         icon = Icons.Filled.CloudDone,
-                        tint = RadarGreen,
+                        tint = palette.green,
                         text = "Conexión en la nube por 4G/5G o cualquier Wi-Fi"
                     )
                     AuthFeatureRow(
                         icon = Icons.Filled.GpsFixed,
-                        tint = SkyCyan,
+                        tint = palette.cyan,
                         text = "Salas globales con código de 5 dígitos o QR"
                     )
                     AuthFeatureRow(
                         icon = Icons.Filled.RecordVoiceOver,
-                        tint = HunterCoral,
+                        tint = palette.coral,
                         text = "Walkie-talkie instantáneo, chat general y por equipo"
                     )
                 }
@@ -289,7 +283,7 @@ fun AuthScreen(
                 Text(
                     text = errorMessage.orEmpty(),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = HunterCoral,
+                    color = palette.coral,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(bottom = 12.dp)
                 )
@@ -323,8 +317,8 @@ fun AuthScreen(
                 enabled = !isSigningIn,
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = RadarGreen,
-                    contentColor = ObsidianBg
+                    containerColor = palette.green,
+                    contentColor = palette.onGreen
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -335,7 +329,7 @@ fun AuthScreen(
                     CircularProgressIndicator(
                         modifier = Modifier.size(22.dp),
                         strokeWidth = 2.5.dp,
-                        color = ObsidianBg
+                        color = palette.onGreen
                     )
                 } else {
                     Icon(Icons.Filled.Login, contentDescription = null)
@@ -351,7 +345,7 @@ fun AuthScreen(
             Text(
                 text = "Solo usamos tu cuenta de Google para conectar tu posición y tus salas privadas de juego.",
                 style = MaterialTheme.typography.labelSmall,
-                color = MutedSlateText,
+                color = palette.textMuted,
                 textAlign = TextAlign.Center
             )
         }
@@ -364,6 +358,7 @@ private fun AuthFeatureRow(
     tint: Color,
     text: String
 ) {
+    val palette = AppPalette.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -372,7 +367,7 @@ private fun AuthFeatureRow(
         Text(
             text = text,
             style = MaterialTheme.typography.bodyMedium,
-            color = IceText
+            color = palette.text
         )
     }
 }

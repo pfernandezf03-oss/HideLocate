@@ -83,6 +83,11 @@ class WalkieTalkieEngine(
     private var currentTxChannel: ChatChannel = ChatChannel.GENERAL
 
     private val hostClients = ConcurrentHashMap<String, ClientEndpoint>()
+    private val floorLock = Any()
+    private val floorHolders = mutableMapOf<String, Triple<String, Long, PlayerRole>>() // key -> (senderId, lastMs, role)
+
+    @Volatile
+    private var playbackVolume: Float = DEFAULT_VOLUME
 
     private val _isTransmitting = MutableStateFlow(false)
     val isTransmitting: StateFlow<Boolean> = _isTransmitting.asStateFlow()
@@ -95,6 +100,34 @@ class WalkieTalkieEngine(
 
     private val _isReady = MutableStateFlow(false)
     val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
+
+    fun setVolume(volume: Float) {
+        playbackVolume = volume.coerceIn(0f, MAX_VOLUME)
+    }
+
+    private fun floorKey(channel: ChatChannel, role: PlayerRole): String =
+        if (channel == ChatChannel.GENERAL) "GENERAL" else "TEAM_${role.name}"
+
+    private fun tryClaimFloor(channel: ChatChannel, role: PlayerRole, senderId: String, now: Long): Boolean {
+        val key = floorKey(channel, role)
+        synchronized(floorLock) {
+            val cur = floorHolders[key]
+            if (cur == null || cur.first == senderId || (now - cur.second) > FLOOR_TIMEOUT_MS) {
+                floorHolders[key] = Triple(senderId, now, role)
+                return true
+            }
+            return false
+        }
+    }
+
+    private fun releaseFloor(channel: ChatChannel, role: PlayerRole, senderId: String) {
+        val key = floorKey(channel, role)
+        synchronized(floorLock) {
+            if (floorHolders[key]?.first == senderId) {
+                floorHolders.remove(key)
+            }
+        }
+    }
 
     fun startAsHost(playerId: String, playerName: String, role: PlayerRole) {
         stop()
@@ -161,6 +194,15 @@ class WalkieTalkieEngine(
     fun startTransmitting(channel: ChatChannel): Boolean {
         if (!_isReady.value || isRecordingFlag.get()) return false
         val sock = socket ?: return false
+        val currentSpk = _activeSpeaker.value
+        val myEffectiveRole = resolvePlayerRole(myId) ?: myRole
+        if (currentSpk != null && currentSpk.senderId != myId &&
+            currentSpk.channel == channel &&
+            (channel == ChatChannel.GENERAL || currentSpk.senderRole == myEffectiveRole) &&
+            (System.currentTimeMillis() - currentSpk.lastPacketMs) <= FLOOR_TIMEOUT_MS
+        ) {
+            return false
+        }
         currentTxChannel = channel
         return try {
             val minBuf = AudioRecord.getMinBufferSize(
@@ -206,12 +248,14 @@ class WalkieTalkieEngine(
                             pcm = pcm
                         )
                         if (isHostMode) {
-                            relayFromHost(
-                                rawBytes = packetBytes,
-                                senderId = myId,
-                                channel = currentTxChannel,
-                                senderRole = pktRole
-                            )
+                            if (tryClaimFloor(currentTxChannel, pktRole, myId, System.currentTimeMillis())) {
+                                relayFromHost(
+                                    rawBytes = packetBytes,
+                                    senderId = myId,
+                                    channel = currentTxChannel,
+                                    senderRole = pktRole
+                                )
+                            }
                         } else {
                             val addr = hostAddress
                             if (addr != null) {
@@ -263,6 +307,7 @@ class WalkieTalkieEngine(
                 pcm = ByteArray(0)
             )
             if (isHostMode) {
+                releaseFloor(currentTxChannel, pktRole, myId)
                 relayFromHost(bytes, myId, currentTxChannel, pktRole)
             } else {
                 val addr = hostAddress ?: return@launch
@@ -331,6 +376,16 @@ class WalkieTalkieEngine(
                         }
                         if (pkt.type == TYPE_HEARTBEAT) continue
 
+                        val now = System.currentTimeMillis()
+                        if (pkt.type == TYPE_RELEASE) {
+                            releaseFloor(pkt.channel, verifiedRole, pkt.senderId)
+                        } else if (pkt.type == TYPE_AUDIO) {
+                            // Strictly one speaker at a time per channel
+                            if (!tryClaimFloor(pkt.channel, verifiedRole, pkt.senderId, now)) {
+                                continue
+                            }
+                        }
+
                         // Relay to all eligible other endpoints using server-verified role
                         val relayed = if (verifiedRole != pkt.role) {
                             encodePacket(pkt.type, pkt.channel, verifiedRole, pkt.senderId, pkt.senderName, pkt.seq, pkt.pcm)
@@ -378,6 +433,7 @@ class WalkieTalkieEngine(
 
     private fun handleIncomingLivePacket(pkt: WalkiePacket) {
         if (pkt.type == TYPE_RELEASE) {
+            releaseFloor(pkt.channel, pkt.role, pkt.senderId)
             val cur = _activeSpeaker.value
             if (cur?.senderId == pkt.senderId) {
                 _activeSpeaker.value = null
@@ -388,6 +444,13 @@ class WalkieTalkieEngine(
 
         val prev = _activeSpeaker.value
         val now = System.currentTimeMillis()
+        // Drop overlapping audio from a second speaker on the same channel
+        if (prev != null && prev.senderId != pkt.senderId &&
+            prev.channel == pkt.channel &&
+            (now - prev.lastPacketMs) <= FLOOR_TIMEOUT_MS
+        ) {
+            return
+        }
         if (prev?.senderId != pkt.senderId) {
             playChirp(start = true)
         }
@@ -401,13 +464,33 @@ class WalkieTalkieEngine(
 
         // Do not feed playback while user is speaking on PTT to minimize acoustic echo
         if (!isRecordingFlag.get()) {
+            val vol = playbackVolume
+            if (vol <= 0.01f) return
             val track = audioTrack
             if (track != null && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                val scaled = scalePcm16(pkt.pcm, vol)
                 runCatching {
-                    track.write(pkt.pcm, 0, pkt.pcm.size)
+                    track.write(scaled, 0, scaled.size)
                 }
             }
         }
+    }
+
+    private fun scalePcm16(pcm: ByteArray, gain: Float): ByteArray {
+        val g = gain.coerceIn(0f, MAX_VOLUME)
+        if (kotlin.math.abs(g - 1f) < 0.02f) return pcm
+        val out = ByteArray(pcm.size)
+        var i = 0
+        while (i + 1 < pcm.size) {
+            val lo = pcm[i].toInt() and 0xFF
+            val hi = pcm[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val scaled = (sample * g).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            out[i] = (scaled and 0xFF).toByte()
+            out[i + 1] = ((scaled shr 8) and 0xFF).toByte()
+            i += 2
+        }
+        return out
     }
 
     private fun startClientHeartbeatLoop(sock: DatagramSocket) {
@@ -534,9 +617,12 @@ class WalkieTalkieEngine(
     }
 
     private fun playChirp(start: Boolean) {
+        val vol = playbackVolume
+        if (vol <= 0.01f) return
+        val toneVol = (25f + vol * 35f).toInt().coerceIn(0, 100)
         scope.launch(Dispatchers.IO) {
             runCatching {
-                val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 45)
+                val tg = ToneGenerator(AudioManager.STREAM_MUSIC, toneVol)
                 tg.startTone(if (start) ToneGenerator.TONE_PROP_BEEP else ToneGenerator.TONE_PROP_ACK, 55)
                 delay(120L)
                 tg.release()
@@ -548,6 +634,7 @@ class WalkieTalkieEngine(
         stopTransmitting()
         _isReady.value = false
         _activeSpeaker.value = null
+        synchronized(floorLock) { floorHolders.clear() }
         recvJob?.cancel()
         recvJob = null
         heartbeatJob?.cancel()
@@ -563,6 +650,9 @@ class WalkieTalkieEngine(
     companion object {
         private const val TAG = "WalkieTalkie"
         const val WALKIE_PORT = 8767
+        const val DEFAULT_VOLUME = 1.5f
+        const val MAX_VOLUME = 2.0f
+        private const val FLOOR_TIMEOUT_MS = 750L
         private const val SAMPLE_RATE = 16000
         private const val CHUNK_BYTES = 640 // 20 ms of 16kHz 16-bit mono PCM
         private const val VERSION: Byte = 1

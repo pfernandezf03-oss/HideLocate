@@ -1,0 +1,12 @@
+{
+  "name": "HideLocate Web",
+  "short_name": "HideLocate",
+  "description": "Versión web de HideLocate: escondite GPS táctico en tiempo real con cierre de zona, tienda táctica y varios jugadores por móvil.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B1117",
+  "theme_color": "#35E694",
+  "lang": "es",
+  "icons": []
+}

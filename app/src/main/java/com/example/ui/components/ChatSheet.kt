@@ -68,17 +68,8 @@ import com.example.model.ChatChannel
 import com.example.model.ChatMessage
 import com.example.model.ChatMessageType
 import com.example.model.PlayerRole
-import com.example.ui.theme.HunterCoral
-import com.example.ui.theme.IceText
+import com.example.ui.theme.AppPalette
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.MutedSlateText
-import com.example.ui.theme.ObsidianBg
-import com.example.ui.theme.RadarGreen
-import com.example.ui.theme.SignalAmber
-import com.example.ui.theme.SkyCyan
-import com.example.ui.theme.SlateOutline
-import com.example.ui.theme.SlateSurface
-import com.example.ui.theme.SlateSurfaceHigh
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -96,6 +87,9 @@ fun ChatBottomSheet(
     isTransmittingLive: Boolean,
     liveMicLevel: Float,
     liveSpeaker: ActiveSpeaker?,
+    walkieVolume: Float = 1.5f,
+    busyByOther: ActiveSpeaker? = null,
+    onWalkieVolumeChange: (Float) -> Unit = {},
     onSelectChannel: (ChatChannel) -> Unit,
     onSendText: (String) -> Unit,
     onStartLiveTalk: (ChatChannel) -> Unit,
@@ -106,6 +100,7 @@ fun ChatBottomSheet(
     onTogglePlayVoice: (ChatMessage) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val palette = AppPalette.current
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var inputText by remember { mutableStateOf("") }
@@ -135,7 +130,8 @@ fun ChatBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = SlateSurface
+        containerColor = palette.surface,
+        contentColor = palette.text
     ) {
         Column(
             modifier = Modifier
@@ -155,15 +151,15 @@ fun ChatBottomSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Filled.Forum, contentDescription = null, tint = RadarGreen)
+                    Icon(Icons.Filled.Forum, contentDescription = null, tint = palette.green)
                     Text(
                         text = "Chat de partida",
                         style = MaterialTheme.typography.headlineSmall,
-                        color = IceText
+                        color = palette.text
                     )
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Filled.Close, contentDescription = "Cerrar chat", tint = MutedSlateText)
+                    Icon(Icons.Filled.Close, contentDescription = "Cerrar chat", tint = palette.textMuted)
                 }
             }
 
@@ -203,7 +199,7 @@ fun ChatBottomSheet(
                     "Canal privado: solo visible para tu equipo (${myRole.label.lowercase()}s)."
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (activeChannel == ChatChannel.GENERAL) MutedSlateText else SkyCyan,
+                color = if (activeChannel == ChatChannel.GENERAL) palette.textMuted else palette.cyan,
                 modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
             )
 
@@ -213,7 +209,7 @@ fun ChatBottomSheet(
                     .weight(1f)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(ObsidianBg)
+                    .background(palette.bg)
             ) {
                 if (filtered.isEmpty()) {
                     Column(
@@ -221,16 +217,16 @@ fun ChatBottomSheet(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Filled.Forum, contentDescription = null, tint = MutedSlateText.copy(alpha = 0.5f), modifier = Modifier.size(34.dp))
+                        Icon(Icons.Filled.Forum, contentDescription = null, tint = palette.textMuted.copy(alpha = 0.5f), modifier = Modifier.size(34.dp))
                         Text(
                             text = "Sin mensajes todavía",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MutedSlateText
+                            color = palette.textMuted
                         )
                         Text(
                             text = "Escribe un texto o mantén/pulsa el micro",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MutedSlateText.copy(alpha = 0.7f)
+                            color = palette.textMuted.copy(alpha = 0.7f)
                         )
                     }
                 } else {
@@ -255,7 +251,7 @@ fun ChatBottomSheet(
                 Text(
                     text = micDeniedMsg.orEmpty(),
                     style = MaterialTheme.typography.labelSmall,
-                    color = HunterCoral,
+                    color = palette.coral,
                     modifier = Modifier.padding(top = 6.dp)
                 )
             }
@@ -272,6 +268,9 @@ fun ChatBottomSheet(
                 onChannelChange = onSelectChannel,
                 onStartTalk = onStartLiveTalk,
                 onStopTalk = onStopLiveTalk,
+                volume = walkieVolume,
+                onVolumeChange = onWalkieVolumeChange,
+                busyByOther = busyByOther,
                 showChannelToggle = false
             )
 
@@ -281,8 +280,8 @@ fun ChatBottomSheet(
             if (isRecording) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = HunterCoral.copy(alpha = 0.16f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, HunterCoral),
+                    color = palette.coral.copy(alpha = 0.16f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.coral),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 12.dp)
@@ -293,28 +292,28 @@ fun ChatBottomSheet(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         IconButton(onClick = onCancelVoice) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Cancelar audio", tint = HunterCoral)
+                            Icon(Icons.Filled.Delete, contentDescription = "Cancelar audio", tint = palette.coral)
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = HunterCoral)
+                            Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = palette.coral)
                             Text(
                                 text = "Grabando ${GeoMath.formatClock(recordingElapsedMs / 1000)}",
                                 style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
-                                color = IceText
+                                color = palette.text
                             )
                         }
                         Surface(
                             shape = CircleShape,
-                            color = RadarGreen
+                            color = palette.green
                         ) {
                             IconButton(
                                 onClick = onStopAndSendVoice,
                                 modifier = Modifier.testTag("chat_stop_send_voice")
                             ) {
-                                Icon(Icons.Filled.Stop, contentDescription = "Enviar nota de voz", tint = ObsidianBg)
+                                Icon(Icons.Filled.Stop, contentDescription = "Enviar nota de voz", tint = palette.onGreen)
                             }
                         }
                     }
@@ -332,16 +331,19 @@ fun ChatBottomSheet(
                         onValueChange = { inputText = it.take(320) },
                         placeholder = {
                             Text(
-                                if (activeChannel == ChatChannel.GENERAL) "Mensaje general..." else "Mensaje a tu equipo..."
+                                if (activeChannel == ChatChannel.GENERAL) "Mensaje general..." else "Mensaje a tu equipo...",
+                                color = palette.textMuted
                             )
                         },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RadarGreen,
-                            unfocusedBorderColor = SlateOutline,
-                            focusedContainerColor = ObsidianBg,
-                            unfocusedContainerColor = ObsidianBg
+                            focusedBorderColor = palette.green,
+                            unfocusedBorderColor = palette.outline,
+                            focusedContainerColor = palette.bg,
+                            unfocusedContainerColor = palette.bg,
+                            focusedTextColor = palette.text,
+                            unfocusedTextColor = palette.text
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -349,7 +351,7 @@ fun ChatBottomSheet(
                     )
 
                     if (inputText.isNotBlank()) {
-                        Surface(shape = CircleShape, color = RadarGreen) {
+                        Surface(shape = CircleShape, color = palette.green) {
                             IconButton(
                                 onClick = {
                                     onSendText(inputText)
@@ -360,12 +362,12 @@ fun ChatBottomSheet(
                                 Icon(
                                     Icons.AutoMirrored.Filled.Send,
                                     contentDescription = "Enviar mensaje",
-                                    tint = ObsidianBg
+                                    tint = palette.onGreen
                                 )
                             }
                         }
                     } else {
-                        Surface(shape = CircleShape, color = SkyCyan.copy(alpha = 0.22f)) {
+                        Surface(shape = CircleShape, color = palette.cyan.copy(alpha = 0.20f)) {
                             IconButton(
                                 onClick = {
                                     val granted = ContextCompat.checkSelfPermission(
@@ -384,7 +386,7 @@ fun ChatBottomSheet(
                                 Icon(
                                     Icons.Filled.Mic,
                                     contentDescription = "Grabar nota de voz",
-                                    tint = SkyCyan
+                                    tint = palette.cyan
                                 )
                             }
                         }
@@ -402,18 +404,19 @@ private fun ChatBubble(
     isPlaying: Boolean,
     onTogglePlay: () -> Unit
 ) {
+    val palette = AppPalette.current
     val timeStr = remember(message.timestampMs) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.timestampMs))
     }
-    val roleColor = if (message.senderRole == PlayerRole.HUNTER) HunterCoral else RadarGreen
+    val roleColor = if (message.senderRole == PlayerRole.HUNTER) palette.coral else palette.green
     val bubbleColor = when {
-        isMine -> RadarGreen.copy(alpha = 0.16f)
-        else -> SlateSurfaceHigh
+        isMine -> palette.green.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+        else -> palette.surfaceHigh
     }
     val borderColor = when {
-        isMine -> RadarGreen.copy(alpha = 0.45f)
-        message.channel == ChatChannel.TEAM -> SkyCyan.copy(alpha = 0.35f)
-        else -> SlateOutline
+        isMine -> palette.green.copy(alpha = 0.45f)
+        message.channel == ChatChannel.TEAM -> palette.cyan.copy(alpha = 0.35f)
+        else -> palette.outline
     }
 
     Row(
@@ -444,7 +447,7 @@ private fun ChatBubble(
                     Text(
                         text = "· ${message.senderRole.label} · $timeStr",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MutedSlateText
+                        color = palette.textMuted
                     )
                 }
                 Spacer(Modifier.height(3.dp))
@@ -452,7 +455,7 @@ private fun ChatBubble(
                     Text(
                         text = message.text,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = IceText
+                        color = palette.text
                     )
                 } else {
                     Row(
@@ -463,20 +466,20 @@ private fun ChatBubble(
                             Icon(
                                 imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                 contentDescription = if (isPlaying) "Pausar nota de voz" else "Reproducir nota de voz",
-                                tint = if (isPlaying) SignalAmber else SkyCyan
+                                tint = if (isPlaying) palette.amber else palette.cyan
                             )
                         }
                         Icon(
                             Icons.Filled.GraphicEq,
                             contentDescription = null,
-                            tint = if (isPlaying) SignalAmber else MutedSlateText,
+                            tint = if (isPlaying) palette.amber else palette.textMuted,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = "Voz · ${GeoMath.formatClock((message.audioDurationMs / 1000).coerceAtLeast(1))}",
                             style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
-                            color = if (isPlaying) SignalAmber else IceText
+                            color = if (isPlaying) palette.amber else palette.text
                         )
                     }
                 }

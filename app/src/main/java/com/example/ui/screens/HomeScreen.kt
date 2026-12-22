@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,17 +26,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.AddLocationAlt
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.Draw
-import androidx.compose.material.icons.filled.GpsFixed
-import androidx.compose.material.icons.filled.GpsOff
-import androidx.compose.material.icons.filled.LocationCity
-import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Radar
-import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AddLocationAlt
+import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Draw
+import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.GpsOff
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LocationCity
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -45,6 +51,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,16 +65,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AreaType
-import com.example.ui.theme.HunterCoral
-import com.example.ui.theme.IceText
-import com.example.ui.theme.MutedSlateText
-import com.example.ui.theme.ObsidianBg
-import com.example.ui.theme.RadarGreen
-import com.example.ui.theme.SignalAmber
-import com.example.ui.theme.SkyCyan
-import com.example.ui.theme.SlateOutline
-import com.example.ui.theme.SlateSurface
-import com.example.ui.theme.SlateSurfaceHigh
+import com.example.ui.theme.AppPalette
+import com.example.ui.theme.ThemeMode
 import com.example.viewmodel.AppUiState
 
 @Composable
@@ -77,14 +76,17 @@ fun HomeScreen(
     onRequestLocation: () -> Unit,
     onCreateMatchClick: (AreaType?) -> Unit,
     onJoinMatchClick: () -> Unit,
-    onSignOut: () -> Unit = {}
+    onSignOut: () -> Unit = {},
+    onThemeModeChange: (ThemeMode) -> Unit = {}
 ) {
+    val palette = AppPalette.current
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(Color(0xFF0E2120), ObsidianBg, Color(0xFF080E13))
+                    colors = listOf(palette.bgTopGradient, palette.bg, palette.bgBottomGradient)
                 )
             )
     ) {
@@ -106,13 +108,13 @@ fun HomeScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(206.dp)
+                        .height(198.dp)
                         .clip(RoundedCornerShape(26.dp))
-                        .border(1.dp, RadarGreen.copy(alpha = 0.35f), RoundedCornerShape(26.dp))
+                        .border(1.dp, palette.green.copy(alpha = 0.35f), RoundedCornerShape(26.dp))
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.img_hero_radar_1797618709314),
-                        contentDescription = "Radar táctico nocturno de HideLocate",
+                        contentDescription = "Radar táctico de HideLocate",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -121,7 +123,11 @@ fun HomeScreen(
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    colors = listOf(Color(0x220B1218), Color(0x660B1218), Color(0xF2081016))
+                                    colors = listOf(
+                                        Color(0x280B1218),
+                                        Color(0x660B1218),
+                                        Color(0xF0081016)
+                                    )
                                 )
                             )
                     )
@@ -130,8 +136,8 @@ fun HomeScreen(
                             .align(Alignment.TopStart)
                             .padding(14.dp),
                         shape = RoundedCornerShape(999.dp),
-                        color = ObsidianBg.copy(alpha = 0.80f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, RadarGreen.copy(alpha = 0.45f))
+                        color = Color(0xFF0B1117).copy(alpha = 0.78f),
+                        border = BorderStroke(1.dp, Color(0xFF35E694).copy(alpha = 0.45f))
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -139,15 +145,15 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                Icons.Filled.CloudDone,
+                                Icons.Rounded.CloudDone,
                                 contentDescription = null,
-                                tint = RadarGreen,
+                                tint = Color(0xFF35E694),
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "NUBE · 4G/5G · SIN LÍMITE",
+                                text = "NUBE · 4G/5G",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = RadarGreen
+                                color = Color(0xFF35E694)
                             )
                         }
                     }
@@ -156,17 +162,17 @@ fun HomeScreen(
                             .align(Alignment.TopEnd)
                             .padding(10.dp),
                         shape = CircleShape,
-                        color = ObsidianBg.copy(alpha = 0.78f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, SlateOutline)
+                        color = Color(0xFF0B1117).copy(alpha = 0.78f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
                     ) {
                         IconButton(
                             onClick = onSignOut,
                             modifier = Modifier.testTag("sign_out_button")
                         ) {
                             Icon(
-                                Icons.AutoMirrored.Filled.Logout,
+                                Icons.AutoMirrored.Rounded.Logout,
                                 contentDescription = "Cerrar sesión",
-                                tint = IceText,
+                                tint = Color(0xFFEAF2F6),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -174,22 +180,90 @@ fun HomeScreen(
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(16.dp)
+                            .padding(18.dp)
                     ) {
                         Text(
                             text = "HideLocate",
                             style = MaterialTheme.typography.displayLarge,
-                            color = IceText
+                            color = Color(0xFFEAF2F6)
                         )
                         Text(
-                            text = "Geolocalización en vivo, mapa de relieve y walkie-talkie instantáneo",
+                            text = "Radar en vivo, mapa de relieve y walkie-talkie",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = IceText.copy(alpha = 0.88f)
+                            color = Color(0xFFEAF2F6).copy(alpha = 0.88f)
                         )
                     }
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
+
+                // Clean Theme Mode Selector (Sistema / Claro / Oscuro)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.outline.copy(alpha = 0.7f)),
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ThemeMode.entries.forEach { mode ->
+                            val selected = state.themeMode == mode
+                            val bg by animateColorAsState(
+                                targetValue = if (selected) palette.greenContainer else Color.Transparent,
+                                label = "theme_tab_bg"
+                            )
+                            val fg by animateColorAsState(
+                                targetValue = if (selected) palette.green else palette.textMuted,
+                                label = "theme_tab_fg"
+                            )
+                            val icon = when (mode) {
+                                ThemeMode.SYSTEM -> Icons.Rounded.BrightnessAuto
+                                ThemeMode.LIGHT -> Icons.Rounded.LightMode
+                                ThemeMode.DARK -> Icons.Rounded.DarkMode
+                            }
+                            Surface(
+                                onClick = { onThemeModeChange(mode) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = bg,
+                                border = if (selected) BorderStroke(1.dp, palette.green.copy(alpha = 0.45f)) else null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("theme_mode_${mode.name.lowercase()}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = "Tema ${mode.label}",
+                                        tint = fg,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = fg,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
 
                 // Official Rules Strip
                 Row(
@@ -197,99 +271,104 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     RuleStatCard(
-                        icon = Icons.Filled.Timer,
+                        icon = Icons.Rounded.Timer,
                         value = "5 min",
                         label = "Escondite",
-                        tint = SignalAmber,
+                        tint = palette.amber,
                         modifier = Modifier.weight(1f)
                     )
                     RuleStatCard(
-                        icon = Icons.Filled.Radar,
+                        icon = Icons.Rounded.Radar,
                         value = "30 s",
                         label = "Cada 5 min",
-                        tint = HunterCoral,
+                        tint = palette.coral,
                         modifier = Modifier.weight(1f)
                     )
                     RuleStatCard(
-                        icon = Icons.Filled.GpsFixed,
+                        icon = Icons.Rounded.GpsFixed,
                         value = "30 min",
                         label = "Máximo",
-                        tint = RadarGreen,
+                        tint = palette.green,
                         modifier = Modifier.weight(1f)
                     )
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
 
                 // Player identity + GPS status card
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = SlateSurface,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, SlateOutline),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.outline.copy(alpha = 0.75f)),
+                    tonalElevation = 1.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
                             text = "Tu alias en la partida",
                             style = MaterialTheme.typography.titleMedium,
-                            color = IceText
+                            color = palette.text
                         )
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
                             value = state.playerName,
                             onValueChange = onNameChange,
-                            placeholder = { Text("Ej. Alex, Marta...") },
+                            placeholder = { Text("Ej. Alex, Marta...", color = palette.textMuted) },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = RadarGreen,
-                                unfocusedBorderColor = SlateOutline,
-                                focusedContainerColor = ObsidianBg,
-                                unfocusedContainerColor = ObsidianBg,
-                                focusedTextColor = IceText,
-                                unfocusedTextColor = IceText
+                                focusedBorderColor = palette.green,
+                                unfocusedBorderColor = palette.outline,
+                                focusedContainerColor = palette.bg,
+                                unfocusedContainerColor = palette.bg,
+                                focusedTextColor = palette.text,
+                                unfocusedTextColor = palette.text
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("player_name_input")
                         )
                         Spacer(Modifier.height(10.dp))
-                        Row(
+                        Surface(
+                            onClick = onRequestLocation,
+                            shape = RoundedCornerShape(12.dp),
+                            color = palette.surfaceHigh,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(SlateSurfaceHigh)
-                                .clickable { onRequestLocation() }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .heightIn(min = 48.dp)
                         ) {
                             Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    imageVector = if (state.hasLocationPermission) Icons.Filled.GpsFixed else Icons.Filled.GpsOff,
-                                    contentDescription = null,
-                                    tint = if (state.hasLocationPermission) RadarGreen else SignalAmber,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = when {
-                                        !state.hasLocationPermission -> "Activar permiso de ubicación GPS"
-                                        state.myFix != null -> "GPS listo (±${state.myFix.accuracyMeters.toInt()} m)"
-                                        else -> "Buscando señal GPS..."
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = IceText
-                                )
-                            }
-                            if (!state.hasLocationPermission) {
-                                Text(
-                                    text = "Activar",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = RadarGreen
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (state.hasLocationPermission) Icons.Rounded.GpsFixed else Icons.Rounded.GpsOff,
+                                        contentDescription = null,
+                                        tint = if (state.hasLocationPermission) palette.green else palette.amber,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = when {
+                                            !state.hasLocationPermission -> "Activar permiso de ubicación GPS"
+                                            state.myFix != null -> "GPS listo (±${state.myFix.accuracyMeters.toInt()} m)"
+                                            else -> "Buscando señal GPS..."
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.text
+                                    )
+                                }
+                                if (!state.hasLocationPermission) {
+                                    Text(
+                                        text = "Activar",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = palette.green
+                                    )
+                                }
                             }
                         }
                     }
@@ -302,15 +381,15 @@ fun HomeScreen(
                     onClick = { onCreateMatchClick(null) },
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = RadarGreen,
-                        contentColor = ObsidianBg
+                        containerColor = palette.green,
+                        contentColor = palette.onGreen
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp)
                         .testTag("create_room_button")
                 ) {
-                    Icon(Icons.Filled.AddLocationAlt, contentDescription = null)
+                    Icon(Icons.Rounded.AddLocationAlt, contentDescription = null)
                     Spacer(Modifier.width(10.dp))
                     Text(
                         text = "Crear partida (Admin)",
@@ -323,18 +402,18 @@ fun HomeScreen(
                 OutlinedButton(
                     onClick = onJoinMatchClick,
                     shape = RoundedCornerShape(16.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, RadarGreen.copy(alpha = 0.6f)),
+                    border = BorderStroke(1.dp, palette.green.copy(alpha = 0.6f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(54.dp)
                         .testTag("join_room_button")
                 ) {
-                    Icon(Icons.Filled.QrCodeScanner, contentDescription = null, tint = RadarGreen)
+                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = palette.green)
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Unirse con QR o enlace",
+                        text = "Unirse con código o QR",
                         style = MaterialTheme.typography.titleMedium,
-                        color = IceText
+                        color = palette.text
                     )
                 }
 
@@ -342,31 +421,31 @@ fun HomeScreen(
 
                 // Quick pickers for the 3 area types
                 Text(
-                    text = "Modos de área disponibles",
+                    text = "Modos de juego",
                     style = MaterialTheme.typography.titleLarge,
-                    color = IceText
+                    color = palette.text
                 )
                 Spacer(Modifier.height(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     AreaModeQuickCard(
-                        icon = Icons.Filled.LocationCity,
+                        icon = Icons.Rounded.LocationCity,
                         title = AreaType.CITY.label,
-                        subtitle = "Juego libre por todo el pueblo o ciudad sin cierre automático.",
-                        accent = SkyCyan,
+                        subtitle = "Juego libre por todo el pueblo o ciudad sin cierre.",
+                        accent = palette.cyan,
                         onClick = { onCreateMatchClick(AreaType.CITY) }
                     )
                     AreaModeQuickCard(
-                        icon = Icons.Filled.Radar,
+                        icon = Icons.Rounded.Radar,
                         title = AreaType.CIRCLE.label,
-                        subtitle = "Eliges centro, radio inicial y radio final. Se encoge solo.",
-                        accent = RadarGreen,
+                        subtitle = "Cierre normal o invertido con verificación de calles.",
+                        accent = palette.green,
                         onClick = { onCreateMatchClick(AreaType.CIRCLE) }
                     )
                     AreaModeQuickCard(
-                        icon = Icons.Filled.Draw,
+                        icon = Icons.Rounded.Draw,
                         title = AreaType.CUSTOM.label,
-                        subtitle = "Dibuja el polígono tocando el mapa y decide si quieres que se cierre.",
-                        accent = SignalAmber,
+                        subtitle = "Dibuja el polígono en el mapa y elige las reglas.",
+                        accent = palette.amber,
                         onClick = { onCreateMatchClick(AreaType.CUSTOM) }
                     )
                 }
@@ -384,27 +463,29 @@ private fun RuleStatCard(
     tint: Color,
     modifier: Modifier = Modifier
 ) {
+    val palette = AppPalette.current
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
-        color = SlateSurface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, SlateOutline)
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.outline.copy(alpha = 0.7f)),
+        tonalElevation = 1.dp
     ) {
         Column(
             modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
             Spacer(Modifier.height(4.dp))
             Text(
                 text = value,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = IceText
+                color = palette.text
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MutedSlateText
+                color = palette.textMuted
             )
         }
     }
@@ -418,14 +499,16 @@ private fun AreaModeQuickCard(
     accent: Color,
     onClick: () -> Unit
 ) {
+    val palette = AppPalette.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
-        color = SlateSurface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, SlateOutline)
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.outline.copy(alpha = 0.7f)),
+        tonalElevation = 1.dp
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -436,18 +519,18 @@ private fun AreaModeQuickCard(
                 modifier = Modifier
                     .size(46.dp)
                     .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.16f))
-                    .border(1.dp, accent.copy(alpha = 0.4f), CircleShape),
+                    .background(accent.copy(alpha = 0.14f))
+                    .border(1.dp, accent.copy(alpha = 0.35f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, color = IceText)
-                Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MutedSlateText)
+                Text(title, style = MaterialTheme.typography.titleMedium, color = palette.text)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
             }
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
                 tint = accent.copy(alpha = 0.85f),
                 modifier = Modifier.size(22.dp)

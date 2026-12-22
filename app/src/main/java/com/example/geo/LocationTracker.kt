@@ -70,9 +70,9 @@ class LocationTracker(context: Context) {
             fusedClient.lastLocation.addOnSuccessListener { loc ->
                 if (loc != null && _currentFix.value == null) emitLocation(loc)
             }
-            val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2500L)
-                .setMinUpdateIntervalMillis(1500L)
-                .setMinUpdateDistanceMeters(1.5f)
+            val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3000L)
+                .setMinUpdateIntervalMillis(2000L)
+                .setMinUpdateDistanceMeters(3.0f)
                 .build()
             fusedClient.requestLocationUpdates(request, fusedCallback, Looper.getMainLooper())
         } catch (e: Exception) {

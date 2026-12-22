@@ -364,8 +364,7 @@ class BriefingNarrator(
                 _isLoading.value = false
                 _isSpeaking.value = false
                 Log.e(TAG, "Natural TTS synthesis failed", e)
-                _errorMessage.value = e.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: "No se pudo generar la voz de Hugo. Revisa tu conexión."
+                _errorMessage.value = "No se pudo generar la voz de Hugo. Revisa tu conexión e inténtalo de nuevo."
                 if (isAnnouncementMode) {
                     isAnnouncementMode = false
                     drainNextAnnouncementIfAny()
@@ -421,16 +420,21 @@ class BriefingNarrator(
     private fun startProgressLoop() {
         stopProgressLoop()
         progressJob = scope.launch {
+            var lastEmitted = -1f
             while (!isReleased && _isSpeaking.value) {
                 val player = mediaPlayer
                 if (player != null) {
                     val dur = runCatching { player.duration }.getOrDefault(0)
                     val pos = runCatching { player.currentPosition }.getOrDefault(0)
                     if (dur > 0) {
-                        _playbackProgress.value = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                        val next = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                        if (kotlin.math.abs(next - lastEmitted) >= 0.008f || next >= 0.999f) {
+                            lastEmitted = next
+                            _playbackProgress.value = next
+                        }
                     }
                 }
-                delay(60L)
+                delay(100L)
             }
         }
     }

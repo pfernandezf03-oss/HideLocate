@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.ToneGenerator
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.util.Base64
 import com.example.model.ChatChannel
@@ -49,10 +50,14 @@ class CloudWalkieHelper(
     private var activeChannel: ChatChannel = ChatChannel.GENERAL
     private var meterJob: Job? = null
     private var player: MediaPlayer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
     private var currentPlayFile: File? = null
     private var playbackJob: Job? = null
 
     private val incomingQueue = ConcurrentLinkedQueue<CloudVoiceBurstItem>()
+
+    private val _volume = MutableStateFlow(DEFAULT_VOLUME)
+    val volume: StateFlow<Float> = _volume.asStateFlow()
 
     private val _isTransmitting = MutableStateFlow(false)
     val isTransmitting: StateFlow<Boolean> = _isTransmitting.asStateFlow()
@@ -63,8 +68,38 @@ class CloudWalkieHelper(
     private val _activeSpeaker = MutableStateFlow<ActiveSpeaker?>(null)
     val activeSpeaker: StateFlow<ActiveSpeaker?> = _activeSpeaker.asStateFlow()
 
+    fun setVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, MAX_VOLUME)
+        _volume.value = clamped
+        val mp = player
+        val enhancer = loudnessEnhancer
+        if (mp != null) {
+            applyVolumeToPlayer(mp, enhancer, clamped)
+        }
+    }
+
+    private fun applyVolumeToPlayer(mp: MediaPlayer, enhancer: LoudnessEnhancer?, volume: Float) {
+        val clamped = volume.coerceIn(0f, MAX_VOLUME)
+        val baseVol = clamped.coerceAtMost(1f)
+        runCatching { mp.setVolume(baseVol, baseVol) }
+        if (enhancer != null) {
+            val boostMb = if (clamped > 1f) ((clamped - 1f) * MAX_BOOST_MB).toInt().coerceIn(0, MAX_BOOST_MB) else 0
+            runCatching {
+                enhancer.setTargetGain(boostMb)
+                enhancer.enabled = boostMb > 0
+            }
+        }
+    }
+
     fun startTransmitting(channel: ChatChannel): Boolean {
         if (_isTransmitting.value) return true
+        // Half-duplex: stop any active playback when we take the floor
+        playbackJob?.cancel()
+        playbackJob = null
+        incomingQueue.clear()
+        stopCurrentPlayer()
+        _activeSpeaker.value = null
+
         activeChannel = channel
         playChirp(ToneGenerator.TONE_PROP_BEEP, 80)
         return startChunkRecorder()
@@ -100,7 +135,10 @@ class CloudWalkieHelper(
                 while (isActive && _isTransmitting.value) {
                     val elapsed = System.currentTimeMillis() - chunkStartMs
                     val amp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
-                    _micLevel.value = (amp / 18000f).coerceIn(0.05f, 1f)
+                    val nextLevel = (amp / 18000f).coerceIn(0.05f, 1f)
+                    if (kotlin.math.abs(nextLevel - _micLevel.value) >= 0.04f) {
+                        _micLevel.value = nextLevel
+                    }
 
                     if (elapsed >= CHUNK_MAX_MS) {
                         // Seamlessly roll over and send chunk while user keeps holding PTT
@@ -182,6 +220,8 @@ class CloudWalkieHelper(
     }
 
     fun enqueueIncomingBurst(item: CloudVoiceBurstItem) {
+        // Strictly one-at-a-time: do not play incoming audio while user holds the floor
+        if (_isTransmitting.value) return
         incomingQueue.add(item)
         if (playbackJob?.isActive != true) {
             drainPlaybackQueue()
@@ -226,9 +266,15 @@ class CloudWalkieHelper(
                 )
                 setDataSource(file.absolutePath)
                 prepare()
-                start()
             }
+            val enhancer = runCatching {
+                LoudnessEnhancer(mp.audioSessionId)
+            }.getOrNull()
+            loudnessEnhancer = enhancer
             player = mp
+            applyVolumeToPlayer(mp, enhancer, _volume.value)
+            mp.start()
+
             val maxWait = item.durationMs.coerceIn(400, 15_000) + 1200
             val startedAt = System.currentTimeMillis()
             while (player != null && runCatching { mp.isPlaying }.getOrDefault(false) &&
@@ -244,6 +290,12 @@ class CloudWalkieHelper(
     }
 
     private fun stopCurrentPlayer() {
+        val enhancer = loudnessEnhancer
+        loudnessEnhancer = null
+        if (enhancer != null) {
+            runCatching { enhancer.enabled = false }
+            runCatching { enhancer.release() }
+        }
         val mp = player
         player = null
         if (mp != null) {
@@ -255,8 +307,11 @@ class CloudWalkieHelper(
     }
 
     private fun playChirp(tone: Int, durationMs: Int) {
+        val vol = _volume.value
+        if (vol <= 0.01f) return
+        val toneVol = (25f + vol * 35f).toInt().coerceIn(0, 100)
         runCatching {
-            val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 45)
+            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, toneVol)
             tg.startTone(tone, durationMs)
             scope.launch {
                 delay(durationMs + 80L)
@@ -277,6 +332,9 @@ class CloudWalkieHelper(
     }
 
     companion object {
+        const val DEFAULT_VOLUME = 1.5f
+        const val MAX_VOLUME = 2.0f
+        private const val MAX_BOOST_MB = 1500 // +15 dB boost at 200%
         private const val CHUNK_MAX_MS = 2200
         private const val MAX_BURST_BYTES = 180 * 1024
     }

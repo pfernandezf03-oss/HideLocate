@@ -21,6 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -33,6 +35,8 @@ import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.WifiTethering
+import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Badge
 import android.widget.Toast
@@ -71,17 +75,8 @@ import com.example.model.AreaType
 import com.example.model.PlayerRole
 import com.example.qr.QrCodeUtil
 import com.example.ui.components.JoinQrShareDialog
-import com.example.ui.theme.HunterCoral
-import com.example.ui.theme.IceText
+import com.example.ui.theme.AppPalette
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.MutedSlateText
-import com.example.ui.theme.ObsidianBg
-import com.example.ui.theme.RadarGreen
-import com.example.ui.theme.SignalAmber
-import com.example.ui.theme.SkyCyan
-import com.example.ui.theme.SlateOutline
-import com.example.ui.theme.SlateSurface
-import com.example.ui.theme.SlateSurfaceHigh
 import com.example.viewmodel.AppUiState
 
 @Composable
@@ -90,6 +85,7 @@ fun LobbyScreen(
     onLeave: () -> Unit,
     onToggleRole: (String) -> Unit,
     onAddManualPlayer: (String, PlayerRole) -> Unit,
+    onAddLocalCompanion: (String, PlayerRole) -> Unit = { _, _ -> },
     onRemovePlayer: (String) -> Unit,
     onOpenChat: () -> Unit,
     onToggleBriefing: (Boolean) -> Unit = {},
@@ -97,12 +93,15 @@ fun LobbyScreen(
     onStartMatch: () -> Unit
 ) {
     BackHandler { onLeave() }
+    val palette = AppPalette.current
     val match = state.match ?: return
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var showQrDialog by remember { mutableStateOf(false) }
     var webQr by remember { mutableStateOf(false) }
     var manualName by remember { mutableStateOf("") }
+    var companionName by remember { mutableStateOf("") }
+    var companionRole by remember { mutableStateOf(PlayerRole.HIDER) }
 
     val isCloud = match.hostIp.equals("NUBE", ignoreCase = true) || match.hostIp.isBlank()
     val qrLink = remember(match.hostIp, match.hostPort, match.roomCode, webQr, isCloud) {
@@ -117,7 +116,7 @@ fun LobbyScreen(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(Color(0xFF0E2120), ObsidianBg, Color(0xFF080E13))
+                    colors = listOf(palette.bgTopGradient, palette.bg, palette.bgBottomGradient)
                 )
             )
             .statusBarsPadding()
@@ -132,31 +131,31 @@ fun LobbyScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onLeave) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Salir de la sala", tint = IceText)
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Salir de la sala", tint = palette.text)
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text("Sala ${match.roomCode}", style = MaterialTheme.typography.headlineSmall, color = IceText)
+                Text("Sala ${match.roomCode}", style = MaterialTheme.typography.headlineSmall, color = palette.text)
                 Text(
                     text = if (isCloud) "Nube activa · 4G/5G y Wi-Fi sin límite" else "${match.hostIp}:${match.hostPort} · Red local",
                     style = MaterialTheme.typography.labelSmall,
-                    color = RadarGreen
+                    color = palette.green
                 )
             }
             IconButton(onClick = onOpenChat, modifier = Modifier.testTag("lobby_chat_button")) {
                 BadgedBox(
                     badge = {
                         if (state.unreadChatCount > 0) {
-                            Badge(containerColor = HunterCoral) {
-                                Text("${state.unreadChatCount.coerceAtMost(99)}")
+                            Badge(containerColor = palette.coral) {
+                                Text("${state.unreadChatCount.coerceAtMost(99)}", color = Color.White)
                             }
                         }
                     }
                 ) {
-                    Icon(Icons.Filled.Forum, contentDescription = "Abrir chat", tint = SkyCyan)
+                    Icon(Icons.Filled.Forum, contentDescription = "Abrir chat", tint = palette.cyan)
                 }
             }
             IconButton(onClick = { showQrDialog = true }) {
-                Icon(Icons.Filled.Share, contentDescription = "Compartir QR o enlace", tint = RadarGreen)
+                Icon(Icons.Filled.Share, contentDescription = "Compartir QR o enlace", tint = palette.green)
             }
         }
 
@@ -170,8 +169,8 @@ fun LobbyScreen(
             // QR Card for Participants
             Surface(
                 shape = RoundedCornerShape(22.dp),
-                color = SlateSurface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, SlateOutline),
+                color = palette.surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, palette.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -182,7 +181,7 @@ fun LobbyScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Filled.WifiTethering, contentDescription = null, tint = RadarGreen, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Filled.WifiTethering, contentDescription = null, tint = palette.green, modifier = Modifier.size(16.dp))
                         Text(
                             text = if (isCloud) {
                                 "Sala en la nube · Sin límite de distancia"
@@ -192,15 +191,15 @@ fun LobbyScreen(
                                 "Conectado a ${match.hostIp}"
                             },
                             style = MaterialTheme.typography.labelMedium,
-                            color = RadarGreen
+                            color = palette.green
                         )
                     }
                     Spacer(Modifier.height(10.dp))
                     // Prominent 5-digit room code banner
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = ObsidianBg,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, RadarGreen.copy(alpha = 0.6f)),
+                        color = palette.bg,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, palette.green.copy(alpha = 0.6f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -214,7 +213,7 @@ fun LobbyScreen(
                                 Text(
                                     text = "Código de partida (5 dígitos)",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MutedSlateText
+                                    color = palette.textMuted
                                 )
                                 Text(
                                     text = match.roomCode.toCharArray().joinToString(" "),
@@ -223,7 +222,7 @@ fun LobbyScreen(
                                         fontWeight = FontWeight.Bold,
                                         letterSpacing = 2.sp
                                     ),
-                                    color = RadarGreen
+                                    color = palette.green
                                 )
                             }
                             IconButton(
@@ -232,7 +231,7 @@ fun LobbyScreen(
                                     Toast.makeText(context, "Código ${match.roomCode} copiado", Toast.LENGTH_SHORT).show()
                                 }
                             ) {
-                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copiar código de 5 dígitos", tint = RadarGreen)
+                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copiar código de 5 dígitos", tint = palette.green)
                             }
                         }
                     }
@@ -264,7 +263,7 @@ fun LobbyScreen(
                     Text(
                         text = qrLink,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = MutedSlateText,
+                        color = palette.textMuted,
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(10.dp))
@@ -284,15 +283,15 @@ fun LobbyScreen(
             // Area Summary Chip Card
             Surface(
                 shape = RoundedCornerShape(18.dp),
-                color = SlateSurface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, SlateOutline),
+                color = palette.surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, palette.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
                         text = "Área: ${match.area.type.label}" + if (match.area.label.isNotBlank()) " · ${match.area.label}" else "",
                         style = MaterialTheme.typography.titleMedium,
-                        color = IceText
+                        color = palette.text
                     )
                     Spacer(Modifier.height(4.dp))
                     val desc = when (match.area.type) {
@@ -308,7 +307,7 @@ fun LobbyScreen(
                             "Polígono fijo de ${match.area.polygon.size} pts"
                         }
                     }
-                    Text(desc, style = MaterialTheme.typography.bodyMedium, color = MutedSlateText)
+                    Text(desc, style = MaterialTheme.typography.bodyMedium, color = palette.textMuted)
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = buildString {
@@ -327,13 +326,13 @@ fun LobbyScreen(
                             }
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = RadarGreen
+                        color = palette.green
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = "Una vez iniciada la partida nadie más podrá entrar (solo reconexión).",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MutedSlateText
+                        color = palette.textMuted
                     )
                     if (match.area.meetingZoneEnabled && match.area.meetingPoint != null) {
                         Spacer(Modifier.height(6.dp))
@@ -345,7 +344,7 @@ fun LobbyScreen(
                         Text(
                             text = "Zona de reunión: ${match.area.meetingLabel} (${match.area.meetingRadiusMeters.toInt()} m)$distTxt",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = SkyCyan
+                            color = palette.cyan
                         )
                     }
                     Spacer(Modifier.height(10.dp))
@@ -358,12 +357,12 @@ fun LobbyScreen(
                             Text(
                                 text = "Vídeo de normas con audio",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = IceText
+                                color = palette.text
                             )
                             Text(
                                 text = if (match.rules.briefingEnabled) "Se reproducirá antes de empezar" else "Desactivado (inicio directo)",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (match.rules.briefingEnabled) RadarGreen else MutedSlateText
+                                color = if (match.rules.briefingEnabled) palette.green else palette.textMuted
                             )
                         }
                         if (state.isHostMode) {
@@ -382,7 +381,7 @@ fun LobbyScreen(
                             .fillMaxWidth()
                             .testTag("preview_briefing_button")
                     ) {
-                        Icon(Icons.Filled.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp), tint = SkyCyan)
+                        Icon(Icons.Filled.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp), tint = palette.cyan)
                         Spacer(Modifier.width(8.dp))
                         Text("Ver vídeo de normas con audio")
                     }
@@ -398,28 +397,28 @@ fun LobbyScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = SlateSurface,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, RadarGreen.copy(alpha = 0.6f)),
+                    color = palette.surface,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.green.copy(alpha = 0.6f)),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
                         text = "Escondidos: ${match.totalHidersCount}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = RadarGreen,
+                        color = palette.green,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = SlateSurface,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, HunterCoral.copy(alpha = 0.6f)),
+                    color = palette.surface,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.coral.copy(alpha = 0.6f)),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
                         text = "Cazadores: ${match.huntersCount}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = HunterCoral,
+                        color = palette.coral,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
@@ -432,16 +431,142 @@ fun LobbyScreen(
             Text(
                 text = "Participantes (${match.players.size})",
                 style = MaterialTheme.typography.titleLarge,
-                color = IceText
+                color = palette.text
             )
             Spacer(Modifier.height(8.dp))
 
+            // Multi-player on the same phone card (available for BOTH Host & Guests in LOBBY)
+            val myLocalCount = state.myLocalPlayers.size
+            val canAddMoreLocal = (myLocalCount - 1) < 6
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = palette.surface,
+                border = BorderStroke(1.dp, palette.cyan.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
+                    .testTag("local_companions_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GroupAdd,
+                                contentDescription = null,
+                                tint = palette.cyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Jugar varios en este móvil",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.text
+                                )
+                                Text(
+                                    text = "Comparten GPS y puedes alternar entre ellos en la partida.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textMuted
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = palette.cyan.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "$myLocalCount/7",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = palette.cyan,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = companionName,
+                            onValueChange = { companionName = it.take(24) },
+                            placeholder = { Text("Nombre (ej. Lucía)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("lobby_companion_name_input")
+                        )
+                        Button(
+                            onClick = {
+                                if (companionName.isNotBlank()) {
+                                    onAddLocalCompanion(companionName.trim(), companionRole)
+                                    companionName = ""
+                                }
+                            },
+                            enabled = companionName.isNotBlank() && canAddMoreLocal,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.cyan,
+                                contentColor = if (palette.isDark) Color(0xFF041A24) else Color.White
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("lobby_add_companion_button")
+                        ) {
+                            Icon(Icons.Filled.PersonAdd, contentDescription = "Añadir en este móvil", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Añadir")
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = companionRole == PlayerRole.HIDER,
+                            onClick = { companionRole = PlayerRole.HIDER },
+                            label = { Text("Escondido") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("lobby_companion_role_hider")
+                        )
+                        FilterChip(
+                            selected = companionRole == PlayerRole.HUNTER,
+                            onClick = { companionRole = PlayerRole.HUNTER },
+                            label = { Text("Cazador") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("lobby_companion_role_hunter")
+                        )
+                    }
+                }
+            }
+
             match.players.forEach { player ->
                 val isHunter = player.role == PlayerRole.HUNTER
+                val isMyCompanion = player.id.startsWith("${state.playerId}_c")
+                val canEditRole = state.isHostMode || isMyCompanion
+                val canRemove = (state.isHostMode && !player.isHost) || isMyCompanion
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = SlateSurface,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, SlateOutline),
+                    color = palette.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isMyCompanion) palette.cyan.copy(alpha = 0.55f) else palette.outline
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 4.dp)
@@ -454,44 +579,73 @@ fun LobbyScreen(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(if (isHunter) HunterCoral.copy(alpha = 0.2f) else RadarGreen.copy(alpha = 0.2f)),
+                                .background(if (isHunter) palette.coral.copy(alpha = 0.18f) else palette.green.copy(alpha = 0.18f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = player.name.take(1).uppercase(),
                                 style = MaterialTheme.typography.titleMedium,
-                                color = if (isHunter) HunterCoral else RadarGreen
+                                color = if (isHunter) palette.coral else palette.green
                             )
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = player.name + if (player.isHost) " (Admin)" else "",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = IceText
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = player.name + if (player.isHost) " (Admin)" else "",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.text
+                                )
+                                if (isMyCompanion) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = palette.cyan.copy(alpha = 0.16f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Smartphone,
+                                                contentDescription = null,
+                                                tint = palette.cyan,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Text(
+                                                "Este móvil",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = palette.cyan
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             Text(
                                 text = if (isHunter) "Cazador" else "Escondido",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isHunter) HunterCoral else RadarGreen
+                                color = if (isHunter) palette.coral else palette.green
                             )
                         }
-                        if (state.isHostMode) {
+                        if (canEditRole) {
                             IconButton(onClick = { onToggleRole(player.id) }) {
-                                Icon(Icons.Filled.SwapHoriz, contentDescription = "Cambiar rol", tint = SignalAmber)
+                                Icon(Icons.Filled.SwapHoriz, contentDescription = "Cambiar rol", tint = palette.amber)
                             }
-                            if (!player.isHost) {
-                                IconButton(onClick = { onRemovePlayer(player.id) }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Quitar jugador", tint = MutedSlateText)
-                                }
+                        }
+                        if (canRemove) {
+                            IconButton(onClick = { onRemovePlayer(player.id) }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Quitar jugador", tint = palette.textMuted)
                             }
                         }
                     }
                 }
             }
 
-            // Optional manual participant entry for remote link-ping play
-            if (state.isHostMode) {
+            // Optional manual participant entry for remote link-ping play (LAN only)
+            if (state.isHostMode && !state.isCloudMode) {
                 Spacer(Modifier.height(10.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -513,7 +667,7 @@ fun LobbyScreen(
                             }
                         }
                     ) {
-                        Icon(Icons.Filled.PersonAdd, contentDescription = "Añadir jugador", tint = RadarGreen)
+                        Icon(Icons.Filled.PersonAdd, contentDescription = "Añadir jugador", tint = palette.green)
                     }
                 }
             }
@@ -521,7 +675,11 @@ fun LobbyScreen(
         }
 
         // Bottom start button (admin only)
-        Surface(color = SlateSurfaceHigh, modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            color = palette.surfaceHigh,
+            border = androidx.compose.foundation.BorderStroke(1.dp, palette.outline.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -534,7 +692,7 @@ fun LobbyScreen(
                             onClick = onStartMatch,
                             enabled = match.players.isNotEmpty(),
                             shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = RadarGreen, contentColor = ObsidianBg),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.green, contentColor = palette.onGreen),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 600.dp)
@@ -553,7 +711,7 @@ fun LobbyScreen(
                     Text(
                         text = "Esperando a que el administrador inicie la partida...",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = SignalAmber,
+                        color = palette.amber,
                         modifier = Modifier.padding(vertical = 12.dp)
                     )
                 }

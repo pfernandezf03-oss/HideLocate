@@ -16,24 +16,35 @@ import com.example.audio.VoiceChatHelper
 import com.example.audio.WalkieTalkieEngine
 import com.example.data.CloudMatchRepository
 import com.example.data.CloudPosition
+import com.example.data.CloudRoomEvent
 import com.example.data.CloudRoomMeta
 import com.example.data.PreferencesStore
+import com.example.data.friendlyFirebaseError
 import com.example.geo.DeviceFix
 import com.example.geo.GeoMath
 import com.example.geo.LocationTracker
 import com.example.geo.OsmTileCache
+import com.example.geo.ProximityCompassSensor
+import com.example.geo.StreetAccessibilityAnalyzer
+import com.example.geo.StreetAccessibilityResult
+import com.example.ui.theme.ThemeMode
 import com.example.model.AreaConfig
 import com.example.model.AreaType
 import com.example.model.ChatChannel
 import com.example.model.ChatMessage
 import com.example.model.ChatMessageType
+import com.example.model.CompassReply
+import com.example.model.DecoyBurst
 import com.example.model.GamePhase
 import com.example.model.GeoPoint
+import com.example.model.MapCoin
 import com.example.model.MatchRules
 import com.example.model.MatchSnapshot
 import com.example.model.PlayerRole
 import com.example.model.PlayerState
 import com.example.model.SavedPolygonPreset
+import com.example.model.ShopItemType
+import com.example.model.ShrinkDirection
 import com.example.model.ShrinkMode
 import com.example.model.WinnerTeam
 import com.example.network.LocalMatchClient
@@ -54,6 +65,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
@@ -103,16 +115,67 @@ data class AppUiState(
     val liveMicLevel: Float = 0f,
     val liveSpeaker: ActiveSpeaker? = null,
     val walkieChannel: ChatChannel = ChatChannel.GENERAL,
-    val voiceAnnouncementsEnabled: Boolean = true
+    val walkieVolume: Float = PreferencesStore.DEFAULT_WALKIE_VOLUME,
+    val walkieFloorGeneral: ActiveSpeaker? = null,
+    val walkieFloorTeam: ActiveSpeaker? = null,
+    val voiceAnnouncementsEnabled: Boolean = true,
+    val compassActive: Boolean = false,
+    val compassRemainingSeconds: Int = 0,
+    val compassTargetBearingDeg: Double? = null,
+    val compassTargetDistanceMeters: Double? = null,
+    val compassAzimuthDeg: Float = 0f,
+    val compassSensorAvailable: Boolean = true,
+    val amIInStealthZone: Boolean = false,
+    val myMultiCloneActiveUntilMs: Long = 0L,
+    val isShopOpen: Boolean = false,
+    val nearbyCoin: MapCoin? = null,
+    val outOfZoneInnerRing: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val activeLocalPlayerId: String = "",
+    val streetAccessibility: StreetAccessibilityResult? = null
 ) {
+    val effectivePlayerId: String
+        get() {
+            val active = activeLocalPlayerId
+            if (active.isNotBlank() && match?.players?.any { it.id == active } == true) {
+                return active
+            }
+            return playerId
+        }
+
+    val myLocalPlayers: List<PlayerState>
+        get() = match?.players?.filter {
+            it.id == playerId || it.id.startsWith("${playerId}_c")
+        }.orEmpty()
+
     val myPlayer: PlayerState?
-        get() = match?.players?.firstOrNull { it.id == playerId }
+        get() = match?.players?.firstOrNull { it.id == effectivePlayerId }
+            ?: match?.players?.firstOrNull { it.id == playerId }
 
     val amIAdmin: Boolean
         get() = isHostMode
 
     val myRole: PlayerRole
         get() = myPlayer?.role ?: draft.hostRole
+
+    /**
+     * Returns another player currently holding the requested channel's floor lock or speaking on it.
+     */
+    fun busySpeakerFor(channel: ChatChannel): ActiveSpeaker? {
+        val floor = if (channel == ChatChannel.GENERAL) walkieFloorGeneral else walkieFloorTeam
+        if (floor != null && floor.senderId != playerId) return floor
+        val spk = liveSpeaker
+        if (spk != null && spk.senderId != playerId && spk.channel == channel) return spk
+        return null
+    }
+
+    /**
+     * Best live speaker to display in the top HUD banner (prefers active audio, falls back to floor holder).
+     */
+    val displayActiveSpeaker: ActiveSpeaker?
+        get() = liveSpeaker?.takeIf { it.senderId != playerId }
+            ?: walkieFloorGeneral?.takeIf { it.senderId != playerId }
+            ?: walkieFloorTeam?.takeIf { it.senderId != playerId }
 }
 
 class GameViewModel(application: Application) : AndroidViewModel(application) {
@@ -124,6 +187,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private val client = LocalMatchClient()
     private val voiceHelper = VoiceChatHelper(appContext)
     private val gameNarrator = BriefingNarrator(context = appContext, scope = viewModelScope) {}
+    private val compassSensor = ProximityCompassSensor(appContext)
 
     private val walkieEngine = WalkieTalkieEngine(viewModelScope) { playerId ->
         _uiState.value.match?.players?.firstOrNull { it.id == playerId }?.role
@@ -165,10 +229,31 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private var cloudChatGeneralJob: Job? = null
     private var cloudChatTeamJob: Job? = null
     private var cloudClockJob: Job? = null
+    private var walkieLockGeneralJob: Job? = null
+    private var walkieLockTeamJob: Job? = null
+    private var walkieAcquireJob: Job? = null
+    private var walkieRenewJob: Job? = null
+    private var saveVolumeJob: Job? = null
+    private var pttPressed = false
+    private var pttPressToken = 0L
+    private var activeHeldWalkieChannel: ChatChannel? = null
+    private var activeHeldWalkieRole: PlayerRole? = null
     private var cloudPositionListeners: List<ListenerRegistration> = emptyList()
     private var cloudBurstListeners: List<ListenerRegistration> = emptyList()
+    private var cloudDecoyListeners: List<ListenerRegistration> = emptyList()
+    private var cloudCoinsListener: ListenerRegistration? = null
+    private var compassReplyListener: ListenerRegistration? = null
+    private var compassJob: Job? = null
+    private var latestDecoyBursts: List<DecoyBurst> = emptyList()
+    private var latestMapCoins: List<MapCoin> = emptyList()
+    private val claimingCoinIds = mutableSetOf<String>()
+    private var lastCoinSpawnMs: Long = 0L
+    private var lastOutOfZoneVibrateMs: Long = 0L
+    private var lastAnalyzedAreaKey: String? = null
+    private var streetAnalysisJob: Job? = null
     private var lastPositionsSubscriptionKey: String? = null
     private var lastBurstSubscriptionKey: String? = null
+    private var lastDecoySubscriptionKey: String? = null
     private var latestCloudMeta: CloudRoomMeta? = null
     private var latestCloudPlayers: List<PlayerState> = emptyList()
     private var latestCloudPositions: Map<String, CloudPosition> = emptyMap()
@@ -177,10 +262,22 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private var lastCloudSeenMessageIds: Set<String> = emptySet()
     private var initializedChatOnce = false
     private var lastCloudLocationPushMs = 0L
+    private var lastPushedPoint: GeoPoint? = null
+    private var lastPushedRole: PlayerRole? = null
+    private var lastPushedFound: Boolean? = null
+    private var lastPushedInStealth: Boolean? = null
     private var lastCloudSyncWriteMs = 0L
+    private var lastVoiceBurstPruneMs = 0L
     private var lastCloudHostRevealState = false
+    private var lastCloudHostStealthState = false
     private var lastCloudHostPhase: GamePhase = GamePhase.LOBBY
     private var cloudSessionStartedMs = 0L
+    private var lastMicLevelEmitted = 0f
+    private var lastRecordedSecEmitted = -1
+    private var lastProcessedCompassRequestId: Long = 0L
+    private var myMultiCloneShowUntilMs: Long = 0L
+    private var myMultiCloneArmedPendingReveal: Boolean = false
+    private var myMultiCloneSawRevealOpen: Boolean = false
 
     private var phaseStartMs: Long = 0L
     private var pausedAtElapsedMs: Long = 0L
@@ -193,7 +290,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private var narratorLastRevealActive: Boolean = false
     private var narratorLastFoundIds: Set<String> = emptySet()
     private var narratorLastAlarmId: Long = 0L
+    private var narratorLastCompassId: Long = 0L
+    private var narratorLastMultiCloneId: Long = 0L
+    private var narratorLastStealthActive: Boolean = false
+    private var narratorLastAmIInStealth: Boolean = false
     private var narratorLastPowerUpUnlocked: Boolean = false
+    private var narratorLastFlashShrinkId: Long = 0L
+    private var narratorLastShopEventId: Long = 0L
+    private var narratorLastBlackoutActive: Boolean = false
+    private var narratorLastShadowActive: Boolean = false
 
     private val hostCallbacks = object : LocalServerCallbacks {
         override fun getSnapshotForViewer(viewerId: String?): MatchSnapshot =
@@ -289,6 +394,18 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            prefs.walkieVolumeFlow.collect { vol ->
+                cloudWalkie.setVolume(vol)
+                walkieEngine.setVolume(vol)
+                _uiState.update { it.copy(walkieVolume = vol) }
+            }
+        }
+        viewModelScope.launch {
+            prefs.themeModeFlow.collect { mode ->
+                _uiState.update { it.copy(themeMode = mode) }
+            }
+        }
+        viewModelScope.launch {
             locationTracker.currentFix.collect { fix ->
                 if (fix != null) {
                     _uiState.update { state ->
@@ -299,6 +416,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         state.copy(myFix = fix, draft = nextDraft)
                     }
                     pushMyLocation(fix)
+                    evaluateLocalCoinAndZoneProximity(fix.point)
                 }
             }
         }
@@ -306,7 +424,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             voiceHelper.isRecording.collect { rec -> _uiState.update { it.copy(isRecordingVoice = rec) } }
         }
         viewModelScope.launch {
-            voiceHelper.recordingElapsedMs.collect { ms -> _uiState.update { it.copy(recordingElapsedMs = ms) } }
+            voiceHelper.recordingElapsedMs.collect { ms ->
+                val sec = ms / 1000
+                if (sec != lastRecordedSecEmitted || ms == 0) {
+                    lastRecordedSecEmitted = sec
+                    _uiState.update { it.copy(recordingElapsedMs = ms) }
+                }
+            }
         }
         viewModelScope.launch {
             voiceHelper.playingMessageId.collect { id -> _uiState.update { it.copy(playingAudioMessageId = id) } }
@@ -323,7 +447,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             walkieEngine.micLevel.collect { lvl ->
-                if (!_uiState.value.isCloudMode) _uiState.update { it.copy(liveMicLevel = lvl) }
+                if (!_uiState.value.isCloudMode && (lvl == 0f || abs(lvl - lastMicLevelEmitted) >= 0.04f)) {
+                    lastMicLevelEmitted = lvl
+                    _uiState.update { it.copy(liveMicLevel = lvl) }
+                }
             }
         }
         viewModelScope.launch {
@@ -338,12 +465,23 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             cloudWalkie.micLevel.collect { lvl ->
-                if (_uiState.value.isCloudMode) _uiState.update { it.copy(liveMicLevel = lvl) }
+                if (_uiState.value.isCloudMode && (lvl == 0f || abs(lvl - lastMicLevelEmitted) >= 0.04f)) {
+                    lastMicLevelEmitted = lvl
+                    _uiState.update { it.copy(liveMicLevel = lvl) }
+                }
             }
         }
         viewModelScope.launch {
             cloudWalkie.activeSpeaker.collect { spk ->
                 if (_uiState.value.isCloudMode) _uiState.update { it.copy(liveSpeaker = spk) }
+            }
+        }
+        _uiState.update { it.copy(compassSensorAvailable = compassSensor.isAvailable) }
+        viewModelScope.launch {
+            compassSensor.azimuthDeg.collect { deg ->
+                if (_uiState.value.compassActive && abs(deg - _uiState.value.compassAzimuthDeg) >= 0.8f) {
+                    _uiState.update { it.copy(compassAzimuthDeg = deg) }
+                }
             }
         }
         viewModelScope.launch {
@@ -368,7 +506,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (!state.voiceAnnouncementsEnabled) return
         // Avoid talking over active walkie-talkie transmission or incoming live speech
-        if (state.isTransmittingLive || state.liveSpeaker != null) return
+        if (state.isTransmittingLive || state.displayActiveSpeaker != null) return
         gameNarrator.announce(text)
     }
 
@@ -378,7 +516,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         narratorLastRevealActive = false
         narratorLastFoundIds = emptySet()
         narratorLastAlarmId = 0L
+        narratorLastCompassId = 0L
+        narratorLastMultiCloneId = 0L
+        narratorLastStealthActive = false
+        narratorLastAmIInStealth = false
         narratorLastPowerUpUnlocked = false
+        narratorLastFlashShrinkId = 0L
+        narratorLastShopEventId = 0L
+        narratorLastBlackoutActive = false
+        narratorLastShadowActive = false
         gameNarrator.stop()
     }
 
@@ -393,6 +539,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             match.rules.soundPowerUpUsesPerHunter > 0 &&
             match.phase == GamePhase.SEEKING &&
             match.seekingElapsedSeconds >= match.rules.soundPowerUpUnlockAfterSeconds
+        val amInStealth = _uiState.value.amIInStealthZone && match.stealthZoneActive
+        val blackoutNow = match.isRadarBlackoutActive
+        val shadowNow = match.isShadowZoneActive
 
         // First observation for this room: record baseline silently without spamming old events
         if (narratorRoomCode != match.roomCode) {
@@ -401,7 +550,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             narratorLastRevealActive = match.revealActive
             narratorLastFoundIds = currentFoundIds
             narratorLastAlarmId = match.lastAlarmId
+            narratorLastCompassId = match.lastCompassId
+            narratorLastMultiCloneId = match.lastMultiCloneId
+            narratorLastStealthActive = match.stealthZoneActive
+            narratorLastAmIInStealth = amInStealth
             narratorLastPowerUpUnlocked = powerUpUnlocked
+            narratorLastFlashShrinkId = match.lastFlashShrinkId
+            narratorLastShopEventId = match.lastShopEventId
+            narratorLastBlackoutActive = blackoutNow
+            narratorLastShadowActive = shadowNow
             return
         }
 
@@ -409,13 +566,29 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val prevReveal = narratorLastRevealActive
         val prevFound = narratorLastFoundIds
         val prevAlarmId = narratorLastAlarmId
+        val prevCompassId = narratorLastCompassId
+        val prevMultiCloneId = narratorLastMultiCloneId
+        val prevStealthActive = narratorLastStealthActive
+        val prevAmInStealth = narratorLastAmIInStealth
         val prevUnlocked = narratorLastPowerUpUnlocked
+        val prevFlashShrinkId = narratorLastFlashShrinkId
+        val prevShopEventId = narratorLastShopEventId
+        val prevBlackout = narratorLastBlackoutActive
+        val prevShadow = narratorLastShadowActive
 
         narratorLastPhase = match.phase
         narratorLastRevealActive = match.revealActive
         narratorLastFoundIds = currentFoundIds
         narratorLastAlarmId = match.lastAlarmId
+        narratorLastCompassId = match.lastCompassId
+        narratorLastMultiCloneId = match.lastMultiCloneId
+        narratorLastStealthActive = match.stealthZoneActive
+        narratorLastAmIInStealth = amInStealth
         narratorLastPowerUpUnlocked = powerUpUnlocked
+        narratorLastFlashShrinkId = match.lastFlashShrinkId
+        narratorLastShopEventId = match.lastShopEventId
+        narratorLastBlackoutActive = blackoutNow
+        narratorLastShadowActive = shadowNow
 
         val myId = _uiState.value.playerId
         val myRole = _uiState.value.myRole
@@ -432,7 +605,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     announceEvent("¡Comienza la partida! Tenéis $hideText para esconderos.")
                 }
                 GamePhase.SEEKING -> {
-                    announceEvent("Se acabó el tiempo para esconderse. ¡Cazadores, a buscar!")
+                    val invertedHint = if (match.invertedShrinkActive && match.effectiveShrinkActive) {
+                        " ¡Atención: evento de Cierre Invertido! Un círculo interior prohibido se expandirá desde el centro hacia los bordes. Manteneos en el anillo exterior."
+                    } else ""
+                    val stealthHint = if (match.stealthZoneActive) {
+                        " ¡Y ha aparecido el círculo de sigilo! Los escondidos dentro serán invisibles."
+                    } else ""
+                    announceEvent("Se acabó el tiempo para esconderse. ¡Cazadores, a buscar!$invertedHint$stealthHint")
                 }
                 GamePhase.FINISHED -> {
                     val winnerText = when {
@@ -452,13 +631,28 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // 2. Radar location reveal transitions
-        if (match.phase == GamePhase.SEEKING && prevReveal != match.revealActive) {
+        // 2. Radar location reveal & stealth circle transitions
+        if (match.phase == GamePhase.SEEKING && prevReveal != match.revealActive && !blackoutNow) {
             if (match.revealActive) {
-                announceEvent("¡Atención! La ubicación de los escondidos se muestra ahora en el radar.")
+                if (match.stealthZoneActive) {
+                    announceEvent("¡Radar activo! Y atención: ha aparecido el círculo de sigilo. Quien entre será invisible durante este escaneo.")
+                } else {
+                    announceEvent("¡Atención! La ubicación de los escondidos se muestra ahora en el radar.")
+                }
             } else {
-                announceEvent("Radar cerrado. Los escondidos vuelven a estar ocultos.")
+                if (prevStealthActive) {
+                    announceEvent("Radar cerrado y el círculo de sigilo se ha desvanecido.")
+                } else {
+                    announceEvent("Radar cerrado. Los escondidos vuelven a estar ocultos.")
+                }
             }
+        } else if (match.phase == GamePhase.SEEKING && !prevStealthActive && match.stealthZoneActive && !shadowNow) {
+            announceEvent("¡Ha aparecido el círculo de sigilo! Entra para volverte invisible en este radar.")
+        }
+
+        // 2b. Local hider stepped into active stealth circle
+        if (myRole == PlayerRole.HIDER && !prevAmInStealth && amInStealth && match.phase == GamePhase.SEEKING) {
+            announceEvent("Estás dentro del círculo de sigilo. Los cazadores no pueden verte.")
         }
 
         // 3. Newly caught players
@@ -481,6 +675,54 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (match.lastAlarmId != 0L && match.lastAlarmId != prevAlarmId) {
             val who = match.lastAlarmBy.ifBlank { "Un cazador" }
             announceEvent("¡Power-up de alarma activado por $who!")
+        }
+
+        // 4b. Proximity compass power-up used
+        if (match.lastCompassId != 0L && match.lastCompassId != prevCompassId) {
+            val who = match.lastCompassBy.ifBlank { "Un cazador" }
+            announceEvent("¡Brújula de proximidad activada por $who! Rastreando la señal más cercana.")
+        }
+
+        // 4c. GPS multi-clone power-up used
+        if (match.lastMultiCloneId != 0L && match.lastMultiCloneId != prevMultiCloneId) {
+            if (myRole == PlayerRole.HIDER) {
+                announceEvent("¡Multiclón GPS activado! Diez copias falsas se despliegan en la zona segura.")
+            } else {
+                announceEvent("¡Alerta! Un escondido ha activado un multiclón GPS. Habrá señales falsas en el radar.")
+            }
+        }
+
+        // 4d. Flash Shrink event (random or shop-triggered)
+        if (match.lastFlashShrinkId != 0L && match.lastFlashShrinkId != prevFlashShrinkId && match.phase == GamePhase.SEEKING) {
+            val dirText = if (match.invertedShrinkActive) {
+                "El círculo interior prohibido se expande de golpe hacia los bordes."
+            } else {
+                "La zona segura se encoge de golpe hacia el centro."
+            }
+            val bySuffix = if (match.lastFlashShrinkBy.isNotBlank() && match.lastFlashShrinkBy != "AUTO") {
+                " Invocado desde la tienda por ${match.lastFlashShrinkBy}."
+            } else ""
+            vibratePulse(long = true)
+            showBanner("¡CIERRE RELÁMPAGO! $dirText")
+            announceEvent("¡Cierre relámpago! $dirText$bySuffix")
+        }
+
+        // 4e. Tactical shop event announcements (blackout / shadow zone / generic)
+        if (match.lastShopEventId != 0L && match.lastShopEventId != prevShopEventId && match.phase == GamePhase.SEEKING) {
+            val who = match.lastShopEventBy.ifBlank { "Un jugador" }
+            val label = match.lastShopEventLabel
+            if (match.lastShopEventId != match.lastFlashShrinkId) {
+                showBanner("$who activó «$label»")
+                if (!prevBlackout && blackoutNow) {
+                    announceEvent("¡Apagón de radar activado por $who! El radar queda bloqueado durante 45 segundos.")
+                } else if (!prevShadow && shadowNow) {
+                    announceEvent("¡Zona de sombra invocada por $who! Un círculo de sigilo está activo durante 35 segundos.")
+                } else {
+                    announceEvent("$who ha invocado $label desde la tienda táctica.")
+                }
+            }
+        } else if (!prevBlackout && blackoutNow && match.phase == GamePhase.SEEKING) {
+            announceEvent("¡Apagón de radar activo! Los escondidos no aparecerán temporalmente.")
         }
 
         // 5. Power-up unlocked
@@ -593,6 +835,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateDraftShrinkDirection(direction: ShrinkDirection) {
+        _uiState.update { state ->
+            state.copy(
+                draft = state.draft.copy(
+                    area = state.draft.area.copy(shrinkDirection = direction)
+                )
+            )
+        }
+    }
+
     fun updateDraftHostRole(role: PlayerRole) {
         _uiState.update { it.copy(draft = it.draft.copy(hostRole = role)) }
     }
@@ -690,12 +942,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             val meta = created
             if (meta == null) {
                 _uiState.update { it.copy(isCreatingRoom = false) }
-                showBanner(lastError?.message ?: "No se pudo crear la sala en la nube")
+                showBanner(friendlyFirebaseError(lastError, "No se pudo crear la sala. Inténtalo de nuevo."))
                 return@launch
             }
 
             latestCloudMeta = meta
             latestCloudPlayers = meta.snapshot.players
+            latestCloudPositions = emptyMap()
+            lastCloudLocationPushMs = System.currentTimeMillis()
+            lastPushedPoint = state.myFix?.point
+            lastPushedRole = state.draft.hostRole
+            lastPushedFound = false
             _uiState.update {
                 it.copy(
                     playerId = uid,
@@ -713,7 +970,18 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun joinRoomByCode(rawCode: String, role: PlayerRole, onSuccess: () -> Unit) {
+    fun clearJoinError() {
+        if (_uiState.value.joinError != null) {
+            _uiState.update { it.copy(joinError = null) }
+        }
+    }
+
+    fun joinRoomByCode(
+        rawCode: String,
+        role: PlayerRole,
+        extraCompanions: List<Pair<String, PlayerRole>> = emptyList(),
+        onSuccess: () -> Unit
+    ) {
         val code = rawCode.filter { it.isDigit() }.take(5)
         if (code.length != 5) {
             _uiState.update { it.copy(joinError = "Introduce el código numérico de 5 dígitos") }
@@ -738,10 +1006,18 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             ).fold(
                 onSuccess = { (meta, isHost) ->
                     stopSession()
+                    val joinedPlayer = meta.snapshot.players.firstOrNull { it.id == uid }
                     latestCloudMeta = meta
+                    latestCloudPlayers = meta.snapshot.players
+                    latestCloudPositions = emptyMap()
+                    lastCloudLocationPushMs = if (joinedPlayer?.location != null) System.currentTimeMillis() else 0L
+                    lastPushedPoint = joinedPlayer?.location
+                    lastPushedRole = joinedPlayer?.role
+                    lastPushedFound = joinedPlayer?.found
                     _uiState.update {
                         it.copy(
                             playerId = uid,
+                            activeLocalPlayerId = uid,
                             isHostMode = isHost,
                             isCloudMode = true,
                             walkieReady = true,
@@ -752,14 +1028,21 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     startCloudObservers(code, uid, isHost = isHost)
-                    state.myFix?.let { pushMyLocation(it, force = true) }
+                    if (joinedPlayer?.location == null) {
+                        state.myFix?.let { pushMyLocation(it, force = true) }
+                    }
+                    if (meta.snapshot.phase == GamePhase.LOBBY && extraCompanions.isNotEmpty()) {
+                        extraCompanions.take(6).forEach { (compName, compRole) ->
+                            addLocalCompanion(compName, compRole)
+                        }
+                    }
                     onSuccess()
                 },
                 onFailure = { err ->
                     _uiState.update {
                         it.copy(
                             isJoining = false,
-                            joinError = err.message ?: "No se pudo unir a la sala $code"
+                            joinError = friendlyFirebaseError(err, "No se pudo unir a la sala $code")
                         )
                     }
                 }
@@ -767,7 +1050,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun joinRoom(rawLinkOrHost: String, codeOverride: String, role: PlayerRole, onSuccess: () -> Unit) {
+    fun joinRoom(
+        rawLinkOrHost: String,
+        codeOverride: String,
+        role: PlayerRole,
+        extraCompanions: List<Pair<String, PlayerRole>> = emptyList(),
+        onSuccess: () -> Unit
+    ) {
         val parsed = QrCodeUtil.parseJoinLink(rawLinkOrHost)
         if (parsed == null) {
             _uiState.update { it.copy(joinError = "Enlace, código o QR no válido.") }
@@ -775,7 +1064,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
         val finalCode = codeOverride.trim().uppercase().ifBlank { parsed.roomCode }
         if (parsed.hostIp.equals("NUBE", ignoreCase = true) || parsed.hostIp.isBlank()) {
-            joinRoomByCode(finalCode, role, onSuccess)
+            joinRoomByCode(finalCode, role, extraCompanions, onSuccess)
             return
         }
         // Optional fallback for manual local Wi-Fi IP link
@@ -816,6 +1105,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private fun startCloudObservers(roomCode: String, myUid: String, isHost: Boolean) {
         cancelCloudObservers()
         cloudSessionStartedMs = System.currentTimeMillis()
+        lastVoiceBurstPruneMs = cloudSessionStartedMs
         initializedChatOnce = false
         lastCloudSeenMessageIds = emptySet()
         generalCloudMessages = emptyList()
@@ -823,41 +1113,57 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         latestCloudPositions = emptyMap()
         lastPositionsSubscriptionKey = null
         lastBurstSubscriptionKey = null
-        lastCloudHostRevealState = false
+        lastCloudHostRevealState = latestCloudMeta?.snapshot?.revealActive ?: false
         lastCloudHostPhase = latestCloudMeta?.snapshot?.phase ?: GamePhase.LOBBY
 
         cloudRoomJob = viewModelScope.launch {
-            cloudRepo.observeRoom(roomCode).collect { meta ->
-                if (meta == null) {
-                    if (_uiState.value.match?.roomCode == roomCode) {
-                        showBanner("El administrador cerró la sala")
-                        stopSession(remoteDelete = false)
+            cloudRepo.observeRoomEvents(roomCode).collect { event ->
+                when (event) {
+                    is CloudRoomEvent.TransientError -> {
+                        // Never kick players out during temporary 4G/5G/Wi-Fi hiccups
+                        return@collect
                     }
-                    return@collect
-                }
-                latestCloudMeta = meta
-                phaseStartMs = meta.phaseStartMs
-                pausedAtElapsedMs = meta.pausedAtElapsedMs
+                    CloudRoomEvent.Deleted -> {
+                        if (_uiState.value.match?.roomCode == roomCode) {
+                            showBanner("El administrador cerró la sala")
+                            stopSession(remoteDelete = false)
+                        }
+                        return@collect
+                    }
+                    is CloudRoomEvent.Updated -> {
+                        val meta = event.meta
+                        latestCloudMeta = meta
+                        phaseStartMs = meta.phaseStartMs
+                        pausedAtElapsedMs = meta.pausedAtElapsedMs
 
-                val prevReveal = _uiState.value.lastRevealAlertState
-                if (meta.snapshot.revealActive && !prevReveal && meta.snapshot.phase == GamePhase.SEEKING) {
-                    vibratePulse(long = true)
-                    showBanner("¡RADAR ACTIVO! Ubicaciones visibles ${meta.snapshot.revealRemainingSeconds}s")
-                } else if (!meta.snapshot.revealActive && prevReveal && meta.snapshot.phase == GamePhase.SEEKING) {
-                    vibratePulse(long = false)
-                }
+                        val prevReveal = _uiState.value.lastRevealAlertState
+                        if (meta.snapshot.revealActive && !prevReveal && meta.snapshot.phase == GamePhase.SEEKING) {
+                            vibratePulse(long = true)
+                            showBanner("¡RADAR ACTIVO! Ubicaciones visibles ${meta.snapshot.revealRemainingSeconds}s")
+                        } else if (!meta.snapshot.revealActive && prevReveal && meta.snapshot.phase == GamePhase.SEEKING) {
+                            vibratePulse(long = false)
+                        }
 
-                if (meta.snapshot.lastAlarmId > _uiState.value.lastProcessedAlarmId) {
-                    handleAlarmIfNeeded(meta.snapshot.lastAlarmId, meta.snapshot.lastAlarmBy)
+                        if (meta.snapshot.lastAlarmId > _uiState.value.lastProcessedAlarmId) {
+                            handleAlarmIfNeeded(meta.snapshot.lastAlarmId, meta.snapshot.lastAlarmBy)
+                        }
+                        if (meta.snapshot.lastCompassId > lastProcessedCompassRequestId) {
+                            handleIncomingCompassRequest(meta.snapshot)
+                        }
+                        if (prevReveal != meta.snapshot.revealActive) {
+                            _uiState.update { it.copy(lastRevealAlertState = meta.snapshot.revealActive) }
+                        }
+                        updateLocalStealthAndMultiCloneLifecycle(meta.snapshot)
+                        rebuildMergedCloudSnapshot()
+                        refreshPositionAndBurstListeners(roomCode, myUid)
+                    }
                 }
-                _uiState.update { it.copy(lastRevealAlertState = meta.snapshot.revealActive) }
-                rebuildMergedCloudSnapshot()
-                refreshPositionAndBurstListeners(roomCode, myUid)
             }
         }
 
         cloudPlayersJob = viewModelScope.launch {
             cloudRepo.observePlayers(roomCode).collect { players ->
+                if (players.isEmpty() && latestCloudPlayers.isNotEmpty()) return@collect
                 latestCloudPlayers = players
                 rebuildMergedCloudSnapshot()
                 refreshPositionAndBurstListeners(roomCode, myUid)
@@ -867,6 +1173,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        cloudCoinsListener?.remove()
+        cloudCoinsListener = cloudRepo.listenCoins(roomCode) { coins ->
+            latestMapCoins = coins
+            rebuildMergedCloudSnapshot()
+            _uiState.value.myFix?.point?.let { evaluateLocalCoinAndZoneProximity(it) }
+        }
+
         cloudChatGeneralJob = viewModelScope.launch {
             cloudRepo.observeChatChannel(roomCode, ChatChannel.GENERAL, null).collect { msgs ->
                 generalCloudMessages = msgs
@@ -874,11 +1187,45 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        walkieLockGeneralJob = viewModelScope.launch {
+            cloudRepo.observeWalkieLock(roomCode, ChatChannel.GENERAL, null).collect { lock ->
+                val spk = if (lock != null && !lock.isExpired()) {
+                    ActiveSpeaker(
+                        senderId = lock.speakerUid,
+                        senderName = lock.speakerName,
+                        senderRole = lock.speakerRole,
+                        channel = ChatChannel.GENERAL,
+                        lastPacketMs = lock.updatedAtMs
+                    )
+                } else null
+                _uiState.update { it.copy(walkieFloorGeneral = spk) }
+            }
+        }
+
         cloudClockJob = viewModelScope.launch {
             while (isActive) {
                 delay(1000L)
+                val now = System.currentTimeMillis()
+                // Expire stale floor locks client-side if another speaker disconnected abruptly
+                val st = _uiState.value
+                val staleGen = st.walkieFloorGeneral != null &&
+                    (now - st.walkieFloorGeneral.lastPacketMs) > com.example.data.WalkieFloorLock.WALKIE_LEASE_CLIENT_MS
+                val staleTeam = st.walkieFloorTeam != null &&
+                    (now - st.walkieFloorTeam.lastPacketMs) > com.example.data.WalkieFloorLock.WALKIE_LEASE_CLIENT_MS
+                if (staleGen || staleTeam) {
+                    _uiState.update {
+                        it.copy(
+                            walkieFloorGeneral = if (staleGen) null else it.walkieFloorGeneral,
+                            walkieFloorTeam = if (staleTeam) null else it.walkieFloorTeam
+                        )
+                    }
+                }
                 if (isHost) {
                     tickCloudHostMatch(roomCode)
+                    if (now - lastVoiceBurstPruneMs >= 60_000L) {
+                        lastVoiceBurstPruneMs = now
+                        viewModelScope.launch { cloudRepo.pruneOldVoiceBursts(roomCode) }
+                    }
                 } else {
                     tickCloudClientDisplay()
                 }
@@ -888,20 +1235,23 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun refreshPositionAndBurstListeners(roomCode: String, myUid: String) {
         val meta = latestCloudMeta ?: return
-        val myRole = latestCloudPlayers.firstOrNull { it.id == myUid }?.role ?: _uiState.value.draft.hostRole
+        // Wait until my actual player doc/role is known so we never hit PERMISSION_DENIED on the wrong team channel
+        val myConfirmedRole = latestCloudPlayers.firstOrNull { it.id == myUid }?.role ?: return
         val fullVis = meta.snapshot.phase == GamePhase.LOBBY ||
             meta.snapshot.phase == GamePhase.FINISHED ||
             meta.snapshot.revealActive
 
-        val posKey = "$roomCode|$myUid|${myRole.name}|$fullVis"
+        val stealthFilter = meta.snapshot.stealthZoneActive && meta.snapshot.revealActive
+        val posKey = "$roomCode|$myUid|${myConfirmedRole.name}|$fullVis|$stealthFilter"
         if (posKey != lastPositionsSubscriptionKey) {
             lastPositionsSubscriptionKey = posKey
             cloudPositionListeners.forEach { it.remove() }
             cloudPositionListeners = cloudRepo.listenPositions(
                 roomCode = roomCode,
                 myUid = myUid,
-                myRole = myRole,
+                myRole = myConfirmedRole,
                 fullVisibility = fullVis,
+                stealthFilterActive = stealthFilter,
                 onUpdate = { map ->
                     latestCloudPositions = map
                     rebuildMergedCloudSnapshot()
@@ -909,7 +1259,22 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        val burstKey = "$roomCode|${myRole.name}"
+        val decoyKey = "$roomCode|${myConfirmedRole.name}|${meta.snapshot.revealActive}"
+        if (decoyKey != lastDecoySubscriptionKey) {
+            lastDecoySubscriptionKey = decoyKey
+            cloudDecoyListeners.forEach { it.remove() }
+            cloudDecoyListeners = cloudRepo.listenDecoyBursts(
+                roomCode = roomCode,
+                myRole = myConfirmedRole,
+                revealActive = meta.snapshot.revealActive,
+                onBursts = { bursts ->
+                    latestDecoyBursts = bursts
+                    rebuildMergedCloudSnapshot()
+                }
+            )
+        }
+
+        val burstKey = "$roomCode|${myConfirmedRole.name}"
         if (burstKey != lastBurstSubscriptionKey) {
             lastBurstSubscriptionKey = burstKey
             cloudBurstListeners.forEach { it.remove() }
@@ -917,16 +1282,32 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             cloudRepo.listenVoiceBursts(roomCode, ChatChannel.GENERAL, null, cloudSessionStartedMs) { burst ->
                 if (burst.senderId != myUid) cloudWalkie.enqueueIncomingBurst(burst)
             }?.let { regs += it }
-            cloudRepo.listenVoiceBursts(roomCode, ChatChannel.TEAM, myRole, cloudSessionStartedMs) { burst ->
+            cloudRepo.listenVoiceBursts(roomCode, ChatChannel.TEAM, myConfirmedRole, cloudSessionStartedMs) { burst ->
                 if (burst.senderId != myUid) cloudWalkie.enqueueIncomingBurst(burst)
             }?.let { regs += it }
             cloudBurstListeners = regs
 
             cloudChatTeamJob?.cancel()
             cloudChatTeamJob = viewModelScope.launch {
-                cloudRepo.observeChatChannel(roomCode, ChatChannel.TEAM, myRole).collect { msgs ->
+                cloudRepo.observeChatChannel(roomCode, ChatChannel.TEAM, myConfirmedRole).collect { msgs ->
                     teamCloudMessages = msgs
                     mergeCloudChatMessages()
+                }
+            }
+
+            walkieLockTeamJob?.cancel()
+            walkieLockTeamJob = viewModelScope.launch {
+                cloudRepo.observeWalkieLock(roomCode, ChatChannel.TEAM, myConfirmedRole).collect { lock ->
+                    val spk = if (lock != null && !lock.isExpired()) {
+                        ActiveSpeaker(
+                            senderId = lock.speakerUid,
+                            senderName = lock.speakerName,
+                            senderRole = lock.speakerRole,
+                            channel = ChatChannel.TEAM,
+                            lastPacketMs = lock.updatedAtMs
+                        )
+                    } else null
+                    _uiState.update { it.copy(walkieFloorTeam = spk) }
                 }
             }
         }
@@ -936,21 +1317,23 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val merged = (generalCloudMessages + teamCloudMessages)
             .distinctBy { it.id }
             .sortedBy { it.timestampMs }
-            .takeLast(200)
+            .takeLast(160)
+        val newIds = merged.map { it.id }.toSet()
+        if (initializedChatOnce && newIds == lastCloudSeenMessageIds) return
+
         val myUid = _uiState.value.playerId
         val unreadDelta = if (!initializedChatOnce) {
             initializedChatOnce = true
             0
         } else {
-            val fresh = merged.filter { it.id !in lastCloudSeenMessageIds && it.senderId != myUid }
-            if (_uiState.value.isChatOpen) 0 else fresh.size
+            val fresh = merged.count { it.id !in lastCloudSeenMessageIds && it.senderId != myUid }
+            if (_uiState.value.isChatOpen) 0 else fresh
         }
-        lastCloudSeenMessageIds = merged.map { it.id }.toSet()
+        lastCloudSeenMessageIds = newIds
         _uiState.update { state ->
-            state.copy(
-                chatMessages = merged,
-                unreadChatCount = if (state.isChatOpen) 0 else state.unreadChatCount + unreadDelta
-            )
+            val nextUnread = if (state.isChatOpen) 0 else state.unreadChatCount + unreadDelta
+            if (state.chatMessages == merged && state.unreadChatCount == nextUnread) state
+            else state.copy(chatMessages = merged, unreadChatCount = nextUnread)
         }
     }
 
@@ -959,13 +1342,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val combinedPlayers = latestCloudPlayers.map { p ->
             val pos = latestCloudPositions[p.id]
             val out = if (pos != null && (meta.snapshot.phase == GamePhase.HIDING || meta.snapshot.phase == GamePhase.SEEKING)) {
-                !GeoMath.isInsideArea(pos.location, meta.snapshot.area, meta.snapshot.shrinkProgress)
+                !GeoMath.isInsideArea(pos.location, meta.snapshot.area, meta.snapshot.shrinkProgress, meta.snapshot.invertedShrinkActive)
             } else p.outOfZone
             p.copy(
                 location = pos?.location,
                 accuracyMeters = pos?.accuracyMeters ?: 0f,
                 lastUpdatedMs = pos?.updatedAtMs ?: p.lastUpdatedMs,
-                outOfZone = out
+                outOfZone = out,
+                inStealthZone = pos?.inStealthZone ?: p.inStealthZone
             )
         }
         val evaluated = evaluateHunterSeparation(combinedPlayers, meta.snapshot.rules)
@@ -978,13 +1362,21 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             lastSeparationVibrateMs = now
             vibratePulse(long = true)
         }
+        val activeDecoys = latestDecoyBursts.filter { burst ->
+            if (myUpdated?.role == PlayerRole.HIDER || burst.ownerUid == myUid) true
+            else (meta.snapshot.revealActive && burst.armed) || (burst.showNow && burst.activeUntilMs > now)
+        }
         _uiState.update { state ->
-            state.copy(
-                match = meta.snapshot.copy(
-                    players = evaluated,
-                    serverTimeMs = now
-                )
+            val cur = state.match
+            val nextMatch = meta.snapshot.copy(
+                players = evaluated,
+                decoyBursts = activeDecoys,
+                mapCoins = latestMapCoins,
+                // Keep smoother client-side countdown if in active play
+                phaseRemainingSeconds = if (cur != null && cur.phase == meta.snapshot.phase && !meta.snapshot.isPaused && abs(cur.phaseRemainingSeconds - meta.snapshot.phaseRemainingSeconds) <= 2) cur.phaseRemainingSeconds else meta.snapshot.phaseRemainingSeconds,
+                seekingElapsedSeconds = if (cur != null && cur.phase == meta.snapshot.phase && !meta.snapshot.isPaused && abs(cur.seekingElapsedSeconds - meta.snapshot.seekingElapsedSeconds) <= 2) cur.seekingElapsedSeconds else meta.snapshot.seekingElapsedSeconds
             )
+            if (state.match == nextMatch) state else state.copy(match = nextMatch)
         }
     }
 
@@ -999,25 +1391,54 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (phase == GamePhase.HIDING) {
             val remaining = (rules.hideDurationSeconds - elapsedSec).coerceAtLeast(0)
             _uiState.update { st ->
-                st.copy(match = st.match?.copy(phaseRemainingSeconds = remaining, nextRevealInSeconds = remaining))
+                val cur = st.match ?: return@update st
+                if (cur.phaseRemainingSeconds == remaining && cur.nextRevealInSeconds == remaining) st
+                else st.copy(match = cur.copy(phaseRemainingSeconds = remaining, nextRevealInSeconds = remaining))
             }
         } else {
             val totalRemaining = (rules.matchDurationSeconds - elapsedSec).coerceAtLeast(0)
-            val cyclePos = elapsedSec % rules.revealIntervalSeconds
-            val revealActive = cyclePos < rules.revealDurationSeconds
+            val cycleIndex = elapsedSec / rules.revealIntervalSeconds.coerceAtLeast(1)
+            val cyclePos = elapsedSec % rules.revealIntervalSeconds.coerceAtLeast(1)
+            val blackoutActive = meta.snapshot.radarBlackoutUntilMs > now
+            val shadowActive = meta.snapshot.shadowZoneUntilMs > now
+            val revealActive = !blackoutActive && cyclePos < rules.revealDurationSeconds
             val revealLeft = if (revealActive) rules.revealDurationSeconds - cyclePos else 0
             val nextRevealIn = rules.revealIntervalSeconds - cyclePos
-            val shrinkProg = if (meta.snapshot.area.shrinkEnabled && meta.snapshot.area.type != AreaType.CITY) {
+            val stealthActive = shadowActive || (revealActive &&
+                meta.snapshot.stealthZonePresent &&
+                cycleIndex == meta.snapshot.stealthZoneRevealCycle)
+            val baseShrink = if (meta.snapshot.area.shrinkEnabled && meta.snapshot.area.type != AreaType.CITY) {
                 min(1.0, elapsedSec.toDouble() / meta.snapshot.area.shrinkDurationSeconds.coerceAtLeast(1))
             } else 0.0
+            val shrinkProg = (baseShrink + meta.snapshot.flashShrinkBonusProgress).coerceIn(0.0, 1.0)
+            val updatedSnap = meta.snapshot.copy(
+                seekingElapsedSeconds = elapsedSec,
+                phaseRemainingSeconds = totalRemaining,
+                revealActive = revealActive,
+                revealRemainingSeconds = revealLeft,
+                nextRevealInSeconds = nextRevealIn,
+                stealthZoneActive = stealthActive,
+                shrinkProgress = shrinkProg
+            )
+            updateLocalStealthAndMultiCloneLifecycle(updatedSnap)
+            _uiState.value.myFix?.point?.let { evaluateLocalCoinAndZoneProximity(it) }
             _uiState.update { st ->
-                st.copy(
-                    match = st.match?.copy(
+                val cur = st.match ?: return@update st
+                if (cur.phaseRemainingSeconds == totalRemaining &&
+                    cur.revealActive == revealActive &&
+                    cur.revealRemainingSeconds == revealLeft &&
+                    cur.nextRevealInSeconds == nextRevealIn &&
+                    cur.stealthZoneActive == stealthActive &&
+                    abs(cur.shrinkProgress - shrinkProg) < 0.001
+                ) st
+                else st.copy(
+                    match = cur.copy(
                         seekingElapsedSeconds = elapsedSec,
                         phaseRemainingSeconds = totalRemaining,
                         revealActive = revealActive,
                         revealRemainingSeconds = revealLeft,
                         nextRevealInSeconds = nextRevealIn,
+                        stealthZoneActive = stealthActive,
                         shrinkProgress = shrinkProg
                     )
                 )
@@ -1041,7 +1462,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 phaseStartMs = now
                 lastCloudHostPhase = GamePhase.SEEKING
                 lastCloudHostRevealState = true
+                val stealthAtStart = match.stealthZonePresent && match.stealthZoneRevealCycle == 0
+                lastCloudHostStealthState = stealthAtStart
                 lastCloudSyncWriteMs = now
+                lastCoinSpawnMs = 0L
                 viewModelScope.launch {
                     cloudRepo.updateRoomFields(
                         roomCode,
@@ -1053,9 +1477,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                             "revealActive" to true,
                             "revealRemainingSeconds" to rules.revealDurationSeconds,
                             "nextRevealInSeconds" to rules.revealIntervalSeconds,
+                            "stealthZoneActive" to stealthAtStart,
                             "shrinkProgress" to 0.0
                         )
                     )
+                    if (rules.coinsShopEnabled) {
+                        maintainHostCoins(roomCode, match, 0.0, now, forceInitial = true)
+                    }
                 }
                 vibratePulse(long = true)
                 showBanner("¡Se acabó el escondite! Ubicaciones visibles ${rules.revealDurationSeconds}s")
@@ -1081,17 +1509,56 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            val cyclePos = elapsedSec % rules.revealIntervalSeconds
-            val revealActive = cyclePos < rules.revealDurationSeconds
+            val shouldAutoFlash = match.effectiveShrinkActive &&
+                match.flashShrinkEnabled &&
+                match.flashShrinkTriggerAtSec > 0 &&
+                elapsedSec >= match.flashShrinkTriggerAtSec &&
+                match.lastFlashShrinkId == 0L
+            val nextBonus = if (shouldAutoFlash) {
+                (match.flashShrinkBonusProgress + 0.22).coerceAtMost(1.0)
+            } else match.flashShrinkBonusProgress
+
+            val cycleIndex = elapsedSec / rules.revealIntervalSeconds.coerceAtLeast(1)
+            val cyclePos = elapsedSec % rules.revealIntervalSeconds.coerceAtLeast(1)
+            val blackoutActive = match.radarBlackoutUntilMs > now
+            val shadowActive = match.shadowZoneUntilMs > now
+            val revealActive = !blackoutActive && cyclePos < rules.revealDurationSeconds
             val revealLeft = if (revealActive) rules.revealDurationSeconds - cyclePos else 0
             val nextRevealIn = rules.revealIntervalSeconds - cyclePos
-            val shrinkProg = if (match.area.shrinkEnabled && match.area.type != AreaType.CITY) {
+            val stealthActive = shadowActive || (revealActive &&
+                match.stealthZonePresent &&
+                cycleIndex == match.stealthZoneRevealCycle)
+            val baseShrink = if (match.effectiveShrinkActive) {
                 min(1.0, elapsedSec.toDouble() / match.area.shrinkDurationSeconds.coerceAtLeast(1))
             } else 0.0
+            val shrinkProg = (baseShrink + nextBonus).coerceIn(0.0, 1.0)
 
-            val revealChanged = revealActive != lastCloudHostRevealState || lastCloudHostPhase != GamePhase.SEEKING
+            val revealChanged = revealActive != lastCloudHostRevealState ||
+                stealthActive != lastCloudHostStealthState ||
+                lastCloudHostPhase != GamePhase.SEEKING ||
+                shouldAutoFlash
             lastCloudHostPhase = GamePhase.SEEKING
             lastCloudHostRevealState = revealActive
+            lastCloudHostStealthState = stealthActive
+
+            val updatedSnap = match.copy(
+                seekingElapsedSeconds = elapsedSec,
+                phaseRemainingSeconds = totalRemaining,
+                revealActive = revealActive,
+                revealRemainingSeconds = revealLeft,
+                nextRevealInSeconds = nextRevealIn,
+                stealthZoneActive = stealthActive,
+                shrinkProgress = shrinkProg,
+                flashShrinkBonusProgress = nextBonus,
+                lastFlashShrinkId = if (shouldAutoFlash) now else match.lastFlashShrinkId,
+                lastFlashShrinkBy = if (shouldAutoFlash) "AUTO" else match.lastFlashShrinkBy
+            )
+            updateLocalStealthAndMultiCloneLifecycle(updatedSnap)
+            _uiState.value.myFix?.point?.let { evaluateLocalCoinAndZoneProximity(it) }
+
+            if (rules.coinsShopEnabled) {
+                maintainHostCoins(roomCode, updatedSnap, shrinkProg, now)
+            }
 
             _uiState.update { st ->
                 st.copy(
@@ -1101,25 +1568,33 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         revealActive = revealActive,
                         revealRemainingSeconds = revealLeft,
                         nextRevealInSeconds = nextRevealIn,
-                        shrinkProgress = shrinkProg
+                        stealthZoneActive = stealthActive,
+                        shrinkProgress = shrinkProg,
+                        flashShrinkBonusProgress = nextBonus,
+                        lastFlashShrinkId = if (shouldAutoFlash) now else st.match.lastFlashShrinkId,
+                        lastFlashShrinkBy = if (shouldAutoFlash) "AUTO" else st.match.lastFlashShrinkBy
                     )
                 )
             }
 
             if (revealChanged || now - lastCloudSyncWriteMs >= 8_000L) {
                 lastCloudSyncWriteMs = now
+                val payload = mutableMapOf<String, Any>(
+                    "seekingElapsedSeconds" to elapsedSec,
+                    "phaseRemainingSeconds" to totalRemaining,
+                    "revealActive" to revealActive,
+                    "revealRemainingSeconds" to revealLeft,
+                    "nextRevealInSeconds" to nextRevealIn,
+                    "stealthZoneActive" to stealthActive,
+                    "shrinkProgress" to shrinkProg
+                )
+                if (shouldAutoFlash) {
+                    payload["flashShrinkBonusProgress"] = nextBonus
+                    payload["lastFlashShrinkId"] = now
+                    payload["lastFlashShrinkBy"] = "AUTO"
+                }
                 viewModelScope.launch {
-                    cloudRepo.updateRoomFields(
-                        roomCode,
-                        mapOf(
-                            "seekingElapsedSeconds" to elapsedSec,
-                            "phaseRemainingSeconds" to totalRemaining,
-                            "revealActive" to revealActive,
-                            "revealRemainingSeconds" to revealLeft,
-                            "nextRevealInSeconds" to nextRevealIn,
-                            "shrinkProgress" to shrinkProg
-                        )
-                    )
+                    cloudRepo.updateRoomFields(roomCode, payload)
                 }
             }
         }
@@ -1137,14 +1612,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun togglePlayerRole(playerId: String) {
         val state = _uiState.value
-        if (!state.isHostMode) return
         val match = state.match ?: return
+        val isOwnComp = playerId.startsWith("${state.playerId}_c")
+        if (!state.isHostMode && !(match.phase == GamePhase.LOBBY && isOwnComp)) return
         val target = match.players.firstOrNull { it.id == playerId } ?: return
         val nextRole = if (target.role == PlayerRole.HIDER) PlayerRole.HUNTER else PlayerRole.HIDER
         if (state.isCloudMode) {
             viewModelScope.launch {
                 cloudRepo.updatePlayerFields(match.roomCode, playerId, mapOf("role" to nextRole.name))
-                if (playerId == state.playerId && state.myFix != null) {
+                if ((playerId == state.playerId || isOwnComp) && state.myFix != null) {
                     cloudRepo.writePosition(
                         match.roomCode, playerId, nextRole, target.found, state.myFix.point, state.myFix.accuracyMeters
                     )
@@ -1155,7 +1631,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 val m = st.match ?: return@update st
                 st.copy(match = m.copy(players = m.players.map { if (it.id == playerId) it.copy(role = nextRole) else it }))
             }
-            state.myPlayer?.let { walkieEngine.updateIdentity(it.id, it.name, it.role) }
+            if (playerId == state.playerId) {
+                state.myPlayer?.let { walkieEngine.updateIdentity(it.id, it.name, nextRole) }
+            }
         }
     }
 
@@ -1180,16 +1658,116 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removePlayer(playerId: String) {
         val state = _uiState.value
-        if (!state.isHostMode) return
         val match = state.match ?: return
+        val isOwnComp = playerId.startsWith("${state.playerId}_c")
+        if (!state.isHostMode && !isOwnComp) return
         val target = match.players.firstOrNull { it.id == playerId } ?: return
         if (target.isHost) return
+        if (state.activeLocalPlayerId == playerId) {
+            _uiState.update { it.copy(activeLocalPlayerId = it.playerId) }
+        }
         if (state.isCloudMode) {
-            viewModelScope.launch { cloudRepo.removePlayerByHost(match.roomCode, playerId) }
+            viewModelScope.launch {
+                if (isOwnComp) cloudRepo.removeCompanionPlayer(match.roomCode, playerId)
+                else cloudRepo.removePlayerByHost(match.roomCode, playerId)
+            }
         } else {
             _uiState.update { st ->
                 st.copy(match = st.match?.copy(players = st.match.players.filterNot { it.id == playerId }))
             }
+        }
+    }
+
+    fun addLocalCompanion(name: String, role: PlayerRole) {
+        val state = _uiState.value
+        val match = state.match ?: return
+        if (match.phase != GamePhase.LOBBY) {
+            showBanner("Solo puedes añadir jugadores en este móvil en la sala de espera.")
+            return
+        }
+        val clean = name.trim().take(24)
+        if (clean.isBlank()) {
+            showBanner("Escribe un nombre para el jugador.")
+            return
+        }
+        val existingCompanions = match.players.filter { it.id.startsWith("${state.playerId}_c") }
+        if (existingCompanions.size >= 6) {
+            showBanner("Máximo 6 jugadores adicionales en el mismo móvil.")
+            return
+        }
+        var nextIdx = 1
+        val used = existingCompanions.map { it.id }.toSet()
+        while ("${state.playerId}_c$nextIdx" in used) nextIdx++
+        val compId = "${state.playerId}_c$nextIdx"
+
+        if (state.isCloudMode) {
+            viewModelScope.launch {
+                cloudRepo.addCompanionPlayer(match.roomCode, compId, clean, role, match.rules)
+                    .onSuccess {
+                        showBanner("$clean añadido a este móvil (${role.label})")
+                        state.myFix?.let { fix -> pushMyLocation(fix, force = true) }
+                    }
+                    .onFailure {
+                        showBanner("No se pudo añadir el jugador a este móvil.")
+                    }
+            }
+        } else {
+            _uiState.update { st ->
+                val cur = st.match ?: return@update st
+                st.copy(
+                    match = cur.copy(
+                        players = cur.players + PlayerState(
+                            id = compId,
+                            name = clean,
+                            role = role,
+                            powerUpUsesLeft = cur.rules.soundPowerUpUsesPerHunter,
+                            compassUsesLeft = cur.rules.compassPowerUpUsesPerHunter,
+                            multiCloneUsesLeft = cur.rules.multiCloneUsesPerHider
+                        )
+                    )
+                )
+            }
+            showBanner("$clean añadido a este móvil (${role.label})")
+        }
+    }
+
+    fun selectActiveLocalPlayer(playerId: String) {
+        val state = _uiState.value
+        val valid = playerId == state.playerId || playerId.startsWith("${state.playerId}_c")
+        if (!valid) return
+        if (state.match?.players?.any { it.id == playerId } != true) return
+        _uiState.update { it.copy(activeLocalPlayerId = playerId) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        _uiState.update { it.copy(themeMode = mode) }
+        viewModelScope.launch { prefs.saveThemeMode(mode) }
+    }
+
+    fun toggleThemeMode() {
+        val next = when (_uiState.value.themeMode) {
+            ThemeMode.DARK -> ThemeMode.LIGHT
+            ThemeMode.LIGHT -> ThemeMode.DARK
+            ThemeMode.SYSTEM -> ThemeMode.LIGHT
+        }
+        setThemeMode(next)
+    }
+
+    fun ensureStreetAccessibilityAnalyzed(area: AreaConfig, force: Boolean = false) {
+        if (area.type == AreaType.CITY || !area.shrinkEnabled) return
+        val key = "${area.type.name}_${(area.center.lat * 1000).toInt()}_${(area.center.lng * 1000).toInt()}_${area.initialRadiusMeters.toInt()}_${area.polygon.size}"
+        if (!force && lastAnalyzedAreaKey == key && _uiState.value.streetAccessibility != null) return
+        val cached = StreetAccessibilityAnalyzer.getCached(area)
+        if (cached != null) {
+            lastAnalyzedAreaKey = key
+            _uiState.update { it.copy(streetAccessibility = cached) }
+            return
+        }
+        lastAnalyzedAreaKey = key
+        streetAnalysisJob?.cancel()
+        streetAnalysisJob = viewModelScope.launch {
+            val result = StreetAccessibilityAnalyzer.analyzeArea(area)
+            _uiState.update { it.copy(streetAccessibility = result) }
         }
     }
 
@@ -1224,42 +1802,111 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         pausedAtElapsedMs = 0L
         lastCloudHostPhase = GamePhase.HIDING
         lastCloudHostRevealState = false
+        lastCloudHostStealthState = false
         lastCloudSyncWriteMs = now
+        myMultiCloneShowUntilMs = 0L
+        myMultiCloneArmedPendingReveal = false
+        myMultiCloneSawRevealOpen = false
+        latestDecoyBursts = emptyList()
+        latestMapCoins = emptyList()
+        claimingCoinIds.clear()
+        lastCoinSpawnMs = 0L
+        dismissProximityCompass()
+
+        // Roll Inverted Shrink (only for shrink-enabled CIRCLE/CUSTOM modes: RANDOM = 1 in 5)
+        val canShrink = match.area.shrinkEnabled && match.area.type != AreaType.CITY
+        val invertedActive = canShrink && when (match.area.shrinkDirection) {
+            ShrinkDirection.INVERTED -> true
+            ShrinkDirection.NORMAL -> false
+            ShrinkDirection.RANDOM -> Random.nextInt(5) == 0
+        }
+        // Roll Flash Shrink event (1 in 4 matches in shrink-enabled modes)
+        val flashEnabled = canShrink && Random.nextInt(4) == 0
+        val flashTriggerSec = if (flashEnabled) {
+            val minSec = (match.rules.matchDurationSeconds * 0.22).toInt().coerceAtLeast(30)
+            val maxSec = (match.rules.matchDurationSeconds * 0.70).toInt().coerceAtLeast(minSec + 10)
+            Random.nextInt(minSec, maxSec + 1)
+        } else -1
+
+        // Roll 1-in-3 chance for a random Stealth Circle appearing on 1 random radar cycle
+        val stealthPresent = Random.nextInt(3) == 0
+        val stealthCenter = if (stealthPresent) {
+            GeoMath.randomPointInsideArea(match.area, rawShrinkProgress = 0.0, marginFactor = 0.72, invertedShrink = invertedActive)
+        } else null
+        val stealthRadius = if (stealthPresent) {
+            (GeoMath.approximateActiveRadiusMeters(match.area, 0.0) * 0.16).coerceIn(25.0, 50.0)
+        } else 35.0
+        val totalCycles = (match.rules.matchDurationSeconds / match.rules.revealIntervalSeconds.coerceAtLeast(1)).coerceAtLeast(1)
+        val stealthCycle = if (stealthPresent) Random.nextInt(totalCycles) else -1
 
         if (state.isCloudMode) {
-            viewModelScope.launch {
-                cloudRepo.updateRoomFields(
-                    match.roomCode,
-                    mapOf(
-                        "phase" to GamePhase.HIDING.name,
-                        "phaseStartMs" to now,
-                        "pausedAtElapsedMs" to 0L,
-                        "phaseRemainingSeconds" to match.rules.hideDurationSeconds,
-                        "seekingElapsedSeconds" to 0,
-                        "revealActive" to false,
-                        "revealRemainingSeconds" to 0,
-                        "nextRevealInSeconds" to match.rules.hideDurationSeconds,
-                        "shrinkProgress" to 0.0,
-                        "paused" to false,
-                        "winner" to WinnerTeam.NONE.name,
-                        "lastAlarmId" to 0L,
-                        "lastAlarmBy" to "",
-                        "lastAlarmAtMs" to 0L
-                    )
+            val roomFields = mapOf<String, Any>(
+                "phase" to GamePhase.HIDING.name,
+                "phaseStartMs" to now,
+                "pausedAtElapsedMs" to 0L,
+                "phaseRemainingSeconds" to match.rules.hideDurationSeconds,
+                "seekingElapsedSeconds" to 0,
+                "revealActive" to false,
+                "revealRemainingSeconds" to 0,
+                "nextRevealInSeconds" to match.rules.hideDurationSeconds,
+                "shrinkProgress" to 0.0,
+                "paused" to false,
+                "winner" to WinnerTeam.NONE.name,
+                "lastAlarmId" to 0L,
+                "lastAlarmBy" to "",
+                "lastAlarmAtMs" to 0L,
+                "lastCompassId" to 0L,
+                "lastCompassBy" to "",
+                "lastCompassUid" to "",
+                "lastCompassLat" to 0.0,
+                "lastCompassLng" to 0.0,
+                "lastCompassExpiresAtMs" to 0L,
+                "stealthZonePresent" to stealthPresent,
+                "stealthZoneLat" to (stealthCenter?.lat ?: 0.0),
+                "stealthZoneLng" to (stealthCenter?.lng ?: 0.0),
+                "stealthZoneRadiusMeters" to stealthRadius,
+                "stealthZoneRevealCycle" to stealthCycle,
+                "stealthZoneActive" to false,
+                "lastMultiCloneId" to 0L,
+                "lastMultiCloneAtMs" to 0L,
+                "invertedShrinkActive" to invertedActive,
+                "flashShrinkEnabled" to flashEnabled,
+                "flashShrinkTriggerAtSec" to flashTriggerSec,
+                "flashShrinkBonusProgress" to 0.0,
+                "lastFlashShrinkId" to 0L,
+                "lastFlashShrinkBy" to "",
+                "radarBlackoutUntilMs" to 0L,
+                "shadowZoneUntilMs" to 0L,
+                "lastShopEventId" to 0L,
+                "lastShopEventBy" to "",
+                "lastShopEventLabel" to ""
+            )
+            lastPushedFound = false
+            lastPushedInStealth = false
+            lastProcessedCompassRequestId = 0L
+            _uiState.update {
+                it.copy(
+                    lastProcessedAlarmId = 0L,
+                    lastRevealAlertState = false,
+                    amIInStealthZone = false,
+                    myMultiCloneActiveUntilMs = 0L,
+                    isShopOpen = false,
+                    nearbyCoin = null,
+                    outOfZoneInnerRing = false
                 )
-                match.players.forEach { p ->
-                    cloudRepo.updatePlayerFields(
-                        match.roomCode, p.id,
-                        mapOf(
-                            "found" to false,
-                            "separatedFromHunters" to false,
-                            "maxHunterDistanceMeters" to 0.0,
-                            "powerUpUsesLeft" to match.rules.soundPowerUpUsesPerHunter.coerceIn(0, 15)
-                        )
-                    )
+            }
+            viewModelScope.launch {
+                cloudRepo.resetMatchAtomic(
+                    roomCode = match.roomCode,
+                    roomFields = roomFields,
+                    playerIds = match.players.map { it.id },
+                    powerUpUsesPerHunter = match.rules.soundPowerUpUsesPerHunter,
+                    compassUsesPerHunter = match.rules.compassPowerUpUsesPerHunter,
+                    multiCloneUsesPerHider = match.rules.multiCloneUsesPerHider
+                ).onFailure { err ->
+                    showBanner(friendlyFirebaseError(err, "No se pudo iniciar la partida"))
                 }
             }
-            _uiState.update { it.copy(lastProcessedAlarmId = 0L) }
             vibratePulse(long = true)
             return true
         }
@@ -1267,6 +1914,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 lastProcessedAlarmId = 0L,
+                amIInStealthZone = false,
+                myMultiCloneActiveUntilMs = 0L,
+                isShopOpen = false,
+                nearbyCoin = null,
+                outOfZoneInnerRing = false,
                 match = match.copy(
                     phase = GamePhase.HIDING,
                     phaseRemainingSeconds = match.rules.hideDurationSeconds,
@@ -1280,12 +1932,44 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     lastAlarmId = 0L,
                     lastAlarmBy = "",
                     lastAlarmAtMs = 0L,
+                    lastCompassId = 0L,
+                    lastCompassBy = "",
+                    lastCompassUid = "",
+                    lastCompassLat = 0.0,
+                    lastCompassLng = 0.0,
+                    lastCompassExpiresAtMs = 0L,
+                    stealthZonePresent = stealthPresent,
+                    stealthZoneCenter = stealthCenter,
+                    stealthZoneRadiusMeters = stealthRadius,
+                    stealthZoneRevealCycle = stealthCycle,
+                    stealthZoneActive = false,
+                    lastMultiCloneId = 0L,
+                    lastMultiCloneAtMs = 0L,
+                    invertedShrinkActive = invertedActive,
+                    flashShrinkEnabled = flashEnabled,
+                    flashShrinkTriggerAtSec = flashTriggerSec,
+                    flashShrinkBonusProgress = 0.0,
+                    lastFlashShrinkId = 0L,
+                    lastFlashShrinkBy = "",
+                    radarBlackoutUntilMs = 0L,
+                    shadowZoneUntilMs = 0L,
+                    lastShopEventId = 0L,
+                    lastShopEventBy = "",
+                    lastShopEventLabel = "",
+                    mapCoins = emptyList(),
+                    decoyBursts = emptyList(),
                     players = match.players.map { p ->
                         p.copy(
                             found = false,
+                            outOfZone = false,
+                            inStealthZone = false,
+                            multiCloneArmed = false,
+                            coins = 0,
                             separatedFromHunters = false,
                             maxHunterDistanceMeters = 0.0,
-                            powerUpUsesLeft = match.rules.soundPowerUpUsesPerHunter
+                            powerUpUsesLeft = match.rules.soundPowerUpUsesPerHunter,
+                            compassUsesLeft = match.rules.compassPowerUpUsesPerHunter,
+                            multiCloneUsesLeft = match.rules.multiCloneUsesPerHider
                         )
                     }
                 )
@@ -1315,14 +1999,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     mapOf("powerUpUsesLeft" to (me.powerUpUsesLeft - 1).coerceAtLeast(0))
                 )
                 cloudRepo.triggerAlarm(match.roomCode, newAlarmId, me.name)
-                    .onFailure { showBanner("No se pudo activar la alarma") }
+                    .onFailure { err -> showBanner(friendlyFirebaseError(err, "No se pudo activar la alarma")) }
             }
             showBanner("¡Alarma sonora enviada a los escondidos!")
         } else if (state.isHostMode) {
-            triggerAlarmInternal(state.playerId)
+            triggerAlarmInternal(state.effectivePlayerId)
         } else {
             viewModelScope.launch {
-                client.triggerSoundAlarm(state.connectedHostIp, state.connectedHostPort, state.playerId)
+                client.triggerSoundAlarm(state.connectedHostIp, state.connectedHostPort, state.effectivePlayerId)
                     .onFailure { showBanner(it.message ?: "No se pudo activar la alarma") }
             }
         }
@@ -1366,6 +2050,276 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (me != null && me.role == PlayerRole.HIDER && !me.found) {
             AlarmHelper.triggerLoudAlarm(appContext, triggeredBy, viewModelScope)
             showBanner("¡ALARMA SONORA! Activada por $triggeredBy")
+        }
+    }
+
+    // -------- New Power-Ups: Proximity Compass, Stealth Circle & GPS Multi-Clone --------
+
+    fun triggerProximityCompass() {
+        val state = _uiState.value
+        val match = state.match ?: return
+        val me = state.myPlayer ?: return
+        if (me.role != PlayerRole.HUNTER) return
+        if (!match.rules.compassPowerUpEnabled || match.phase != GamePhase.SEEKING) return
+        if (!match.isCompassWindowOpen) {
+            showBanner("La brújula solo puede usarse antes de los 2/3 de la partida")
+            announceEvent("La brújula de proximidad ya está bloqueada. Solo funciona antes de dos tercios de la partida.")
+            return
+        }
+        if (me.compassUsesLeft <= 0) {
+            showBanner("No te quedan usos de la brújula")
+            return
+        }
+        val myPoint = state.myFix?.point ?: me.location
+        if (myPoint == null) {
+            showBanner("Esperando señal GPS para usar la brújula")
+            return
+        }
+
+        val durationSec = match.rules.compassDurationSeconds.coerceIn(10, 60)
+        compassSensor.start()
+        val requestId = max(match.lastCompassId + 1L, System.currentTimeMillis())
+        lastProcessedCompassRequestId = requestId
+
+        _uiState.update {
+            it.copy(
+                compassActive = true,
+                compassRemainingSeconds = durationSec,
+                compassTargetBearingDeg = null,
+                compassTargetDistanceMeters = null,
+                compassSensorAvailable = compassSensor.isAvailable
+            )
+        }
+
+        if (state.isCloudMode) {
+            viewModelScope.launch {
+                cloudRepo.updatePlayerFields(
+                    match.roomCode, me.id,
+                    mapOf("compassUsesLeft" to (me.compassUsesLeft - 1).coerceAtLeast(0))
+                )
+                cloudRepo.triggerCompass(match.roomCode, requestId, me.name, myPoint, durationSec)
+                    .onFailure { err ->
+                        dismissProximityCompass()
+                        showBanner(friendlyFirebaseError(err, "No se pudo activar la brújula"))
+                    }
+            }
+            compassReplyListener?.remove()
+            compassReplyListener = cloudRepo.listenCompassReplies(match.roomCode, requestId) { replies ->
+                val closest = replies.minByOrNull { it.distanceMeters }
+                if (closest != null) {
+                    _uiState.update {
+                        it.copy(
+                            compassTargetBearingDeg = closest.bearingDeg,
+                            compassTargetDistanceMeters = closest.distanceMeters
+                        )
+                    }
+                }
+            }
+        } else {
+            // Local Wi-Fi / single-device fallback computes nearest non-stealth active hider directly
+            val targets = match.players.filter {
+                it.role == PlayerRole.HIDER && !it.found && it.location != null &&
+                    !(match.stealthZoneActive && it.inStealthZone)
+            }
+            val closest = targets.minByOrNull { GeoMath.distanceMeters(myPoint, it.location!!) }
+            if (closest?.location != null) {
+                _uiState.update {
+                    it.copy(
+                        compassTargetBearingDeg = GeoMath.bearingDegrees(myPoint, closest.location),
+                        compassTargetDistanceMeters = GeoMath.distanceMeters(myPoint, closest.location),
+                        match = match.copy(
+                            lastCompassId = requestId,
+                            lastCompassBy = me.name,
+                            players = match.players.map { p ->
+                                if (p.id == me.id) p.copy(compassUsesLeft = (p.compassUsesLeft - 1).coerceAtLeast(0)) else p
+                            }
+                        )
+                    )
+                }
+            }
+        }
+
+        compassJob?.cancel()
+        compassJob = viewModelScope.launch {
+            var left = durationSec
+            while (left > 0 && isActive) {
+                delay(1000L)
+                left--
+                _uiState.update { it.copy(compassRemainingSeconds = left) }
+            }
+            dismissProximityCompass()
+        }
+        showBanner("Brújula activada · gira el móvil para encontrar la señal")
+    }
+
+    fun dismissProximityCompass() {
+        compassJob?.cancel()
+        compassJob = null
+        compassReplyListener?.remove()
+        compassReplyListener = null
+        compassSensor.stop()
+        _uiState.update {
+            it.copy(
+                compassActive = false,
+                compassRemainingSeconds = 0,
+                compassTargetBearingDeg = null,
+                compassTargetDistanceMeters = null
+            )
+        }
+    }
+
+    private fun handleIncomingCompassRequest(match: MatchSnapshot) {
+        val reqId = match.lastCompassId
+        if (reqId <= 0L || reqId <= lastProcessedCompassRequestId) return
+        lastProcessedCompassRequestId = reqId
+
+        val state = _uiState.value
+        val me = state.myPlayer ?: return
+        if (!state.isCloudMode || me.role != PlayerRole.HIDER || me.found) return
+        if (System.currentTimeMillis() > match.lastCompassExpiresAtMs) return
+        // Stealth circle shields hiders from the proximity compass too!
+        if (state.amIInStealthZone && match.stealthZoneActive) return
+        val myPoint = state.myFix?.point ?: return
+        val hunterPoint = GeoPoint(match.lastCompassLat, match.lastCompassLng)
+        val bearing = GeoMath.bearingDegrees(hunterPoint, myPoint)
+        val distance = GeoMath.distanceMeters(hunterPoint, myPoint)
+        viewModelScope.launch {
+            cloudRepo.writeCompassReply(match.roomCode, reqId, bearing, distance)
+        }
+        showBanner("¡Un cazador usó la brújula de proximidad!")
+    }
+
+    fun triggerMultiClonePowerUp() {
+        val state = _uiState.value
+        val match = state.match ?: return
+        val me = state.myPlayer ?: return
+        if (me.role != PlayerRole.HIDER || me.found) return
+        if (!match.rules.multiCloneEnabled || match.phase != GamePhase.SEEKING) return
+        if (match.seekingElapsedSeconds < match.rules.multiCloneUnlockAfterSeconds) {
+            val left = match.rules.multiCloneUnlockAfterSeconds - match.seekingElapsedSeconds
+            showBanner("Multiclón GPS disponible en ${GeoMath.formatClock(left)}")
+            return
+        }
+        if (me.multiCloneUsesLeft <= 0) {
+            showBanner("No te quedan usos del Multiclón GPS")
+            return
+        }
+
+        val myPoint = state.myFix?.point ?: me.location
+        val decoys = GeoMath.generateSeparatedDecoyPoints(
+            area = match.area,
+            rawShrinkProgress = match.shrinkProgress,
+            count = 10,
+            excludePoint = myPoint,
+            invertedShrink = match.invertedShrinkActive
+        )
+        val now = System.currentTimeMillis()
+        val midScan = match.revealActive
+        val activeUntil = if (midScan) now + 18_000L else 0L
+        myMultiCloneShowUntilMs = activeUntil
+        myMultiCloneArmedPendingReveal = !midScan
+        myMultiCloneSawRevealOpen = midScan
+
+        val cloneEventId = max(match.lastMultiCloneId + 1L, now)
+        if (state.isCloudMode) {
+            viewModelScope.launch {
+                cloudRepo.writeDecoyBurst(
+                    roomCode = match.roomCode,
+                    ownerName = me.name,
+                    armed = !midScan,
+                    showNow = midScan,
+                    activeUntilMs = activeUntil,
+                    points = decoys
+                ).onSuccess {
+                    cloudRepo.updatePlayerFields(
+                        match.roomCode, me.id,
+                        mapOf(
+                            "multiCloneUsesLeft" to (me.multiCloneUsesLeft - 1).coerceAtLeast(0),
+                            "multiCloneArmed" to !midScan
+                        )
+                    )
+                    cloudRepo.triggerMultiCloneAnnouncement(match.roomCode, cloneEventId)
+                }.onFailure { err ->
+                    myMultiCloneShowUntilMs = 0L
+                    myMultiCloneArmedPendingReveal = false
+                    showBanner(friendlyFirebaseError(err, "No se pudo activar el Multiclón GPS"))
+                }
+            }
+        } else {
+            val burst = DecoyBurst(me.id, me.name, armed = !midScan, showNow = midScan, activeUntilMs = activeUntil, points = decoys)
+            latestDecoyBursts = (latestDecoyBursts.filterNot { it.ownerUid == me.id } + burst)
+            _uiState.update { st ->
+                val cur = st.match ?: return@update st
+                st.copy(
+                    match = cur.copy(
+                        lastMultiCloneId = cloneEventId,
+                        lastMultiCloneAtMs = now,
+                        decoyBursts = latestDecoyBursts,
+                        players = cur.players.map { p ->
+                            if (p.id == me.id) p.copy(
+                                multiCloneUsesLeft = (p.multiCloneUsesLeft - 1).coerceAtLeast(0),
+                                multiCloneArmed = !midScan
+                            ) else p
+                        }
+                    )
+                )
+            }
+        }
+        _uiState.update { it.copy(myMultiCloneActiveUntilMs = activeUntil) }
+        if (midScan) {
+            showBanner("¡Multiclón activo! 10 señuelos visibles durante 18s")
+        } else {
+            showBanner("Multiclón armado · 10 copias aparecerán en el próximo radar")
+        }
+        vibratePulse(long = false)
+    }
+
+    private fun updateLocalStealthAndMultiCloneLifecycle(match: MatchSnapshot) {
+        val state = _uiState.value
+        val myFix = state.myFix
+        val me = state.myPlayer
+        val insideStealth = match.phase == GamePhase.SEEKING &&
+            match.stealthZoneActive &&
+            match.stealthZoneCenter != null &&
+            myFix != null &&
+            GeoMath.distanceMeters(myFix.point, match.stealthZoneCenter) <= match.stealthZoneRadiusMeters
+
+        if (insideStealth != state.amIInStealthZone) {
+            _uiState.update { it.copy(amIInStealthZone = insideStealth) }
+            if (state.isCloudMode && me != null && me.role == PlayerRole.HIDER && myFix != null) {
+                pushMyLocation(myFix, force = true)
+            }
+        }
+
+        // Expire mid-scan 18s decoy burst or armed decoy burst once its radar closes
+        val now = System.currentTimeMillis()
+        val expiredNowBurst = myMultiCloneShowUntilMs in 1..now
+        if (myMultiCloneArmedPendingReveal && match.revealActive) {
+            myMultiCloneSawRevealOpen = true
+        }
+        val finishedArmedReveal = myMultiCloneArmedPendingReveal && myMultiCloneSawRevealOpen && !match.revealActive
+        if (expiredNowBurst || finishedArmedReveal) {
+            myMultiCloneShowUntilMs = 0L
+            myMultiCloneArmedPendingReveal = false
+            myMultiCloneSawRevealOpen = false
+            _uiState.update { it.copy(myMultiCloneActiveUntilMs = 0L) }
+            if (state.isCloudMode && match.roomCode.isNotBlank() && me != null) {
+                viewModelScope.launch {
+                    cloudRepo.deleteMyDecoyBurst(match.roomCode)
+                    cloudRepo.updatePlayerFields(match.roomCode, me.id, mapOf("multiCloneArmed" to false))
+                }
+            } else if (me != null) {
+                latestDecoyBursts = latestDecoyBursts.filterNot { it.ownerUid == me.id }
+                _uiState.update { st ->
+                    val cur = st.match ?: return@update st
+                    st.copy(
+                        match = cur.copy(
+                            decoyBursts = latestDecoyBursts,
+                            players = cur.players.map { if (it.id == me.id) it.copy(multiCloneArmed = false) else it }
+                        )
+                    )
+                }
+            }
         }
     }
 
@@ -1438,46 +2392,103 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (!state.isHostMode) return
         val match = state.match ?: return
         if (state.isCloudMode) {
-            viewModelScope.launch {
-                cloudRepo.updateRoomFields(
-                    match.roomCode,
-                    mapOf(
-                        "phase" to GamePhase.LOBBY.name,
-                        "phaseStartMs" to 0L,
-                        "pausedAtElapsedMs" to 0L,
-                        "phaseRemainingSeconds" to match.rules.hideDurationSeconds,
-                        "seekingElapsedSeconds" to 0,
-                        "revealActive" to false,
-                        "revealRemainingSeconds" to 0,
-                        "shrinkProgress" to 0.0,
-                        "paused" to false,
-                        "winner" to WinnerTeam.NONE.name,
-                        "lastAlarmId" to 0L,
-                        "lastAlarmBy" to "",
-                        "lastAlarmAtMs" to 0L
-                    )
+            lastCloudHostPhase = GamePhase.LOBBY
+            lastCloudHostRevealState = false
+            lastCloudHostStealthState = false
+            lastPushedFound = false
+            lastPushedInStealth = false
+            lastCloudLocationPushMs = 0L
+            lastProcessedCompassRequestId = 0L
+            myMultiCloneShowUntilMs = 0L
+            myMultiCloneArmedPendingReveal = false
+            myMultiCloneSawRevealOpen = false
+            latestDecoyBursts = emptyList()
+            latestMapCoins = emptyList()
+            claimingCoinIds.clear()
+            lastCoinSpawnMs = 0L
+            dismissProximityCompass()
+            val roomFields = mapOf<String, Any>(
+                "phase" to GamePhase.LOBBY.name,
+                "phaseStartMs" to 0L,
+                "pausedAtElapsedMs" to 0L,
+                "phaseRemainingSeconds" to match.rules.hideDurationSeconds,
+                "seekingElapsedSeconds" to 0,
+                "revealActive" to false,
+                "revealRemainingSeconds" to 0,
+                "nextRevealInSeconds" to match.rules.hideDurationSeconds,
+                "shrinkProgress" to 0.0,
+                "paused" to false,
+                "winner" to WinnerTeam.NONE.name,
+                "lastAlarmId" to 0L,
+                "lastAlarmBy" to "",
+                "lastAlarmAtMs" to 0L,
+                "lastCompassId" to 0L,
+                "lastCompassBy" to "",
+                "lastCompassUid" to "",
+                "lastCompassLat" to 0.0,
+                "lastCompassLng" to 0.0,
+                "lastCompassExpiresAtMs" to 0L,
+                "stealthZonePresent" to false,
+                "stealthZoneLat" to 0.0,
+                "stealthZoneLng" to 0.0,
+                "stealthZoneRadiusMeters" to 35.0,
+                "stealthZoneRevealCycle" to -1,
+                "stealthZoneActive" to false,
+                "lastMultiCloneId" to 0L,
+                "lastMultiCloneAtMs" to 0L,
+                "invertedShrinkActive" to false,
+                "flashShrinkEnabled" to false,
+                "flashShrinkTriggerAtSec" to -1,
+                "flashShrinkBonusProgress" to 0.0,
+                "lastFlashShrinkId" to 0L,
+                "lastFlashShrinkBy" to "",
+                "radarBlackoutUntilMs" to 0L,
+                "shadowZoneUntilMs" to 0L,
+                "lastShopEventId" to 0L,
+                "lastShopEventBy" to "",
+                "lastShopEventLabel" to ""
+            )
+            _uiState.update {
+                it.copy(
+                    lastProcessedAlarmId = 0L,
+                    lastRevealAlertState = false,
+                    amIInStealthZone = false,
+                    myMultiCloneActiveUntilMs = 0L,
+                    isShopOpen = false,
+                    nearbyCoin = null,
+                    outOfZoneInnerRing = false
                 )
-                match.players.forEach { p ->
-                    cloudRepo.updatePlayerFields(
-                        match.roomCode, p.id,
-                        mapOf(
-                            "found" to false,
-                            "outOfZone" to false,
-                            "separatedFromHunters" to false,
-                            "maxHunterDistanceMeters" to 0.0,
-                            "powerUpUsesLeft" to match.rules.soundPowerUpUsesPerHunter.coerceIn(0, 15)
-                        )
-                    )
-                }
             }
-            _uiState.update { it.copy(lastProcessedAlarmId = 0L) }
+            viewModelScope.launch {
+                cloudRepo.resetMatchAtomic(
+                    roomCode = match.roomCode,
+                    roomFields = roomFields,
+                    playerIds = match.players.map { it.id },
+                    powerUpUsesPerHunter = match.rules.soundPowerUpUsesPerHunter,
+                    compassUsesPerHunter = match.rules.compassPowerUpUsesPerHunter,
+                    multiCloneUsesPerHider = match.rules.multiCloneUsesPerHider
+                ).onFailure { err ->
+                    showBanner(friendlyFirebaseError(err, "No se pudo reiniciar la sala"))
+                }
+                cloudRepo.clearAllVoiceBursts(match.roomCode)
+            }
             return
         }
         hostTickJob?.cancel()
+        dismissProximityCompass()
+        latestDecoyBursts = emptyList()
+        latestMapCoins = emptyList()
+        claimingCoinIds.clear()
+        lastCoinSpawnMs = 0L
         _uiState.update { st ->
             val m = st.match ?: return@update st
             st.copy(
                 lastProcessedAlarmId = 0L,
+                amIInStealthZone = false,
+                myMultiCloneActiveUntilMs = 0L,
+                isShopOpen = false,
+                nearbyCoin = null,
+                outOfZoneInnerRing = false,
                 match = m.copy(
                     phase = GamePhase.LOBBY,
                     phaseRemainingSeconds = m.rules.hideDurationSeconds,
@@ -1490,11 +2501,38 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     lastAlarmId = 0L,
                     lastAlarmBy = "",
                     lastAlarmAtMs = 0L,
+                    lastCompassId = 0L,
+                    lastCompassBy = "",
+                    lastCompassUid = "",
+                    lastCompassLat = 0.0,
+                    lastCompassLng = 0.0,
+                    lastCompassExpiresAtMs = 0L,
+                    stealthZonePresent = false,
+                    stealthZoneCenter = null,
+                    stealthZoneRevealCycle = -1,
+                    stealthZoneActive = false,
+                    lastMultiCloneId = 0L,
+                    lastMultiCloneAtMs = 0L,
+                    invertedShrinkActive = false,
+                    flashShrinkEnabled = false,
+                    flashShrinkTriggerAtSec = -1,
+                    flashShrinkBonusProgress = 0.0,
+                    lastFlashShrinkId = 0L,
+                    lastFlashShrinkBy = "",
+                    radarBlackoutUntilMs = 0L,
+                    shadowZoneUntilMs = 0L,
+                    lastShopEventId = 0L,
+                    lastShopEventBy = "",
+                    lastShopEventLabel = "",
+                    mapCoins = emptyList(),
+                    decoyBursts = emptyList(),
                     players = m.players.map { p ->
                         p.copy(
-                            found = false, outOfZone = false,
-                            separatedFromHunters = false, maxHunterDistanceMeters = 0.0,
-                            powerUpUsesLeft = m.rules.soundPowerUpUsesPerHunter
+                            found = false, outOfZone = false, inStealthZone = false, multiCloneArmed = false,
+                            coins = 0, separatedFromHunters = false, maxHunterDistanceMeters = 0.0,
+                            powerUpUsesLeft = m.rules.soundPowerUpUsesPerHunter,
+                            compassUsesLeft = m.rules.compassPowerUpUsesPerHunter,
+                            multiCloneUsesLeft = m.rules.multiCloneUsesPerHider
                         )
                     }
                 )
@@ -1505,16 +2543,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun markPlayerFound(playerId: String, found: Boolean) {
         val state = _uiState.value
         val match = state.match ?: return
+        val isOwnComp = playerId.startsWith("${state.playerId}_c")
         if (state.isCloudMode) {
-            if (playerId != state.playerId && !state.isHostMode) {
+            if (playerId != state.playerId && !isOwnComp && !state.isHostMode) {
                 showBanner("Pide al jugador que pulse «¡Me encontraron!» o al admin")
                 return
             }
             viewModelScope.launch {
                 cloudRepo.updatePlayerFields(match.roomCode, playerId, mapOf("found" to found))
                 val target = match.players.firstOrNull { it.id == playerId }
-                val loc = if (playerId == state.playerId) state.myFix?.point ?: target?.location else target?.location
-                val acc = if (playerId == state.playerId) state.myFix?.accuracyMeters ?: 0f else target?.accuracyMeters ?: 0f
+                val loc = if (playerId == state.playerId || isOwnComp) state.myFix?.point ?: target?.location else target?.location
+                val acc = if (playerId == state.playerId || isOwnComp) state.myFix?.accuracyMeters ?: 0f else target?.accuracyMeters ?: 0f
                 if (target != null && loc != null) {
                     cloudRepo.writePosition(match.roomCode, playerId, target.role, found, loc, acc)
                 }
@@ -1557,7 +2596,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             val match = state.match ?: return@update state
             val out = if (match.phase == GamePhase.SEEKING || match.phase == GamePhase.HIDING) {
-                !GeoMath.isInsideArea(point, match.area, match.shrinkProgress)
+                !GeoMath.isInsideArea(point, match.area, match.shrinkProgress, match.invertedShrinkActive)
             } else false
             val withLocations = match.players.map { p ->
                 if (p.id == playerId) p.copy(
@@ -1641,30 +2680,61 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 finishMatch(WinnerTeam.HIDERS)
                 return
             }
-            val cyclePos = elapsedSec % rules.revealIntervalSeconds
-            val revealActive = cyclePos < rules.revealDurationSeconds
+            val shouldAutoFlash = match.effectiveShrinkActive &&
+                match.flashShrinkEnabled &&
+                match.flashShrinkTriggerAtSec > 0 &&
+                elapsedSec >= match.flashShrinkTriggerAtSec &&
+                match.lastFlashShrinkId == 0L
+            val nextBonus = if (shouldAutoFlash) {
+                (match.flashShrinkBonusProgress + 0.22).coerceAtMost(1.0)
+            } else match.flashShrinkBonusProgress
+            val cycleIndex = elapsedSec / rules.revealIntervalSeconds.coerceAtLeast(1)
+            val cyclePos = elapsedSec % rules.revealIntervalSeconds.coerceAtLeast(1)
+            val blackoutActive = match.radarBlackoutUntilMs > now
+            val shadowActive = match.shadowZoneUntilMs > now
+            val revealActive = !blackoutActive && cyclePos < rules.revealDurationSeconds
             val revealLeft = if (revealActive) rules.revealDurationSeconds - cyclePos else 0
             val nextRevealIn = rules.revealIntervalSeconds - cyclePos
-            val shrinkProg = if (match.area.shrinkEnabled && match.area.type != AreaType.CITY) {
+            val stealthActive = shadowActive || (revealActive &&
+                match.stealthZonePresent &&
+                cycleIndex == match.stealthZoneRevealCycle)
+            val baseShrink = if (match.effectiveShrinkActive) {
                 min(1.0, elapsedSec.toDouble() / match.area.shrinkDurationSeconds.coerceAtLeast(1))
             } else 0.0
+            val shrinkProg = (baseShrink + nextBonus).coerceIn(0.0, 1.0)
             val updatedZone = match.players.map { p ->
-                p.copy(outOfZone = p.location?.let { !GeoMath.isInsideArea(it, match.area, shrinkProg) } ?: false)
+                val inStealth = stealthActive && match.stealthZoneCenter != null && p.location != null &&
+                    GeoMath.distanceMeters(p.location, match.stealthZoneCenter) <= match.stealthZoneRadiusMeters
+                p.copy(
+                    outOfZone = p.location?.let {
+                        !GeoMath.isInsideArea(it, match.area, shrinkProg, match.invertedShrinkActive)
+                    } ?: false,
+                    inStealthZone = inStealth
+                )
             }
             val updatedPlayers = evaluateHunterSeparation(updatedZone, rules)
+            val nextSnap = match.copy(
+                seekingElapsedSeconds = elapsedSec,
+                phaseRemainingSeconds = totalRemaining,
+                revealActive = revealActive,
+                revealRemainingSeconds = revealLeft,
+                nextRevealInSeconds = nextRevealIn,
+                stealthZoneActive = stealthActive,
+                shrinkProgress = shrinkProg,
+                flashShrinkBonusProgress = nextBonus,
+                lastFlashShrinkId = if (shouldAutoFlash) now else match.lastFlashShrinkId,
+                lastFlashShrinkBy = if (shouldAutoFlash) "AUTO" else match.lastFlashShrinkBy,
+                players = updatedPlayers,
+                decoyBursts = latestDecoyBursts,
+                mapCoins = latestMapCoins,
+                serverTimeMs = now
+            )
+            updateLocalStealthAndMultiCloneLifecycle(nextSnap)
+            _uiState.value.myFix?.point?.let { evaluateLocalCoinAndZoneProximity(it) }
             _uiState.update {
                 it.copy(
                     lastRevealAlertState = revealActive,
-                    match = match.copy(
-                        seekingElapsedSeconds = elapsedSec,
-                        phaseRemainingSeconds = totalRemaining,
-                        revealActive = revealActive,
-                        revealRemainingSeconds = revealLeft,
-                        nextRevealInSeconds = nextRevealIn,
-                        shrinkProgress = shrinkProg,
-                        players = updatedPlayers,
-                        serverTimeMs = now
-                    )
+                    match = nextSnap
                 )
             }
         }
@@ -1698,26 +2768,73 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val match = state.match ?: return
         if (state.isCloudMode) {
             val now = System.currentTimeMillis()
-            if (!force && now - lastCloudLocationPushMs < 2500L) return
-            lastCloudLocationPushMs = now
             val me = state.myPlayer
+            val role = me?.role ?: state.draft.hostRole
+            val found = me?.found ?: false
+            val inStealth = role == PlayerRole.HIDER &&
+                match.phase == GamePhase.SEEKING &&
+                match.stealthZoneActive &&
+                match.stealthZoneCenter != null &&
+                GeoMath.distanceMeters(fix.point, match.stealthZoneCenter) <= match.stealthZoneRadiusMeters
+            val prevPt = lastPushedPoint
+            val stateChanged = role != lastPushedRole || found != lastPushedFound || inStealth != lastPushedInStealth
+            val movedMeters = if (prevPt != null) GeoMath.distanceMeters(prevPt, fix.point) else Double.MAX_VALUE
+            val elapsedMs = now - lastCloudLocationPushMs
+
+            if (!force && !stateChanged) {
+                if (elapsedMs < 3000L) return
+                if (movedMeters < 3.0 && elapsedMs < 12_000L) return
+            }
+            lastCloudLocationPushMs = now
+            lastPushedPoint = fix.point
+            lastPushedRole = role
+            lastPushedFound = found
+            lastPushedInStealth = inStealth
+            if (state.amIInStealthZone != inStealth) {
+                _uiState.update { it.copy(amIInStealthZone = inStealth) }
+            }
             viewModelScope.launch {
                 cloudRepo.writePosition(
                     roomCode = match.roomCode,
                     playerUid = state.playerId,
-                    role = me?.role ?: state.draft.hostRole,
-                    found = me?.found ?: false,
+                    role = role,
+                    found = found,
                     point = fix.point,
-                    accuracyMeters = fix.accuracyMeters
+                    accuracyMeters = fix.accuracyMeters,
+                    inStealthZone = inStealth
                 )
+                // Mirror device GPS fix to all local companion players sharing this phone
+                val companions = match.players.filter { it.id.startsWith("${state.playerId}_c") }
+                companions.forEach { comp ->
+                    val compStealth = comp.role == PlayerRole.HIDER &&
+                        match.phase == GamePhase.SEEKING &&
+                        match.stealthZoneActive &&
+                        match.stealthZoneCenter != null &&
+                        GeoMath.distanceMeters(fix.point, match.stealthZoneCenter) <= match.stealthZoneRadiusMeters
+                    cloudRepo.writePosition(
+                        roomCode = match.roomCode,
+                        playerUid = comp.id,
+                        role = comp.role,
+                        found = comp.found,
+                        point = fix.point,
+                        accuracyMeters = fix.accuracyMeters,
+                        inStealthZone = compStealth
+                    )
+                }
             }
             return
         }
         if (state.isHostMode) {
             updatePlayerLocationInternal(state.playerId, fix.point, fix.accuracyMeters)
+            match.players.filter { it.id.startsWith("${state.playerId}_c") }.forEach { comp ->
+                updatePlayerLocationInternal(comp.id, fix.point, fix.accuracyMeters)
+            }
         } else if (state.connectedHostIp.isNotBlank()) {
             viewModelScope.launch {
                 client.sendLocation(state.connectedHostIp, state.connectedHostPort, state.playerId, fix.point, fix.accuracyMeters)
+                match.players.filter { it.id.startsWith("${state.playerId}_c") }.forEach { comp ->
+                    client.sendLocation(state.connectedHostIp, state.connectedHostPort, comp.id, fix.point, fix.accuracyMeters)
+                }
             }
         }
     }
@@ -1757,7 +2874,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val currentMatch = _uiState.value.match ?: return false
         val players = currentMatch.players.toMutableList()
         val idx = players.indexOfFirst { it.id == ping.playerId || it.name.equals(ping.playerName, ignoreCase = true) }
-        val outOfZone = !GeoMath.isInsideArea(ping.point, currentMatch.area, currentMatch.shrinkProgress)
+        val outOfZone = !GeoMath.isInsideArea(ping.point, currentMatch.area, currentMatch.shrinkProgress, currentMatch.invertedShrinkActive)
         if (idx >= 0) {
             players[idx] = players[idx].copy(
                 location = ping.point, accuracyMeters = ping.accuracyMeters,
@@ -1795,25 +2912,105 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(walkieChannel = channel) }
     }
 
+    fun setWalkieVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, PreferencesStore.MAX_WALKIE_VOLUME)
+        cloudWalkie.setVolume(clamped)
+        walkieEngine.setVolume(clamped)
+        _uiState.update { it.copy(walkieVolume = clamped) }
+        saveVolumeJob?.cancel()
+        saveVolumeJob = viewModelScope.launch {
+            delay(180L)
+            prefs.saveWalkieVolume(clamped)
+        }
+    }
+
     fun startLiveWalkie(channel: ChatChannel = _uiState.value.walkieChannel): Boolean {
         val state = _uiState.value
-        if (state.match == null) return false
+        val match = state.match ?: return false
         _uiState.update { it.copy(walkieChannel = channel) }
+
+        val busy = state.busySpeakerFor(channel)
+        if (busy != null) {
+            showBanner("Canal ocupado por ${busy.senderName}. Espera a que termine.")
+            return false
+        }
+
         if (state.isCloudMode) {
-            val ok = cloudWalkie.startTransmitting(channel)
-            if (!ok) showBanner("No se pudo activar el micrófono")
-            return ok
+            val myRole = state.myPlayer?.role ?: state.myRole
+            val myName = state.myPlayer?.name ?: state.playerName.ifBlank { "Jugador" }
+            val roomCode = match.roomCode
+
+            pttPressed = true
+            val token = ++pttPressToken
+            walkieAcquireJob?.cancel()
+            walkieRenewJob?.cancel()
+            walkieAcquireJob = viewModelScope.launch {
+                val res = cloudRepo.acquireWalkieLock(roomCode, channel, myRole, myName)
+                res.fold(
+                    onSuccess = {
+                        if (!pttPressed || pttPressToken != token) {
+                            // User already released button while acquiring lock
+                            cloudRepo.releaseWalkieLock(roomCode, channel, myRole)
+                            return@fold
+                        }
+                        activeHeldWalkieChannel = channel
+                        activeHeldWalkieRole = myRole
+                        val ok = cloudWalkie.startTransmitting(channel)
+                        if (!ok) {
+                            activeHeldWalkieChannel = null
+                            activeHeldWalkieRole = null
+                            pttPressed = false
+                            cloudRepo.releaseWalkieLock(roomCode, channel, myRole)
+                            showBanner("No se pudo activar el micrófono")
+                            return@fold
+                        }
+                        walkieRenewJob?.cancel()
+                        walkieRenewJob = viewModelScope.launch {
+                            while (isActive && pttPressed && pttPressToken == token) {
+                                delay(5000L)
+                                if (pttPressed && pttPressToken == token) {
+                                    cloudRepo.renewWalkieLock(roomCode, channel, myRole, myName)
+                                }
+                            }
+                        }
+                    },
+                    onFailure = { err ->
+                        if (pttPressed && pttPressToken == token) {
+                            pttPressed = false
+                            showBanner(friendlyFirebaseError(err, "Canal ocupado por otro jugador"))
+                        }
+                    }
+                )
+            }
+            return true
         }
         val me = state.myPlayer
         walkieEngine.updateIdentity(state.playerId, me?.name ?: state.playerName.ifBlank { "Jugador" }, state.myRole)
         val ok = walkieEngine.startTransmitting(channel)
-        if (!ok) showBanner("No se pudo activar el micrófono en vivo")
+        if (!ok) showBanner("Canal ocupado o micrófono no disponible")
         return ok
     }
 
     fun stopLiveWalkie() {
+        pttPressed = false
+        pttPressToken++
+        walkieAcquireJob?.cancel()
+        walkieAcquireJob = null
+        walkieRenewJob?.cancel()
+        walkieRenewJob = null
+
         if (_uiState.value.isCloudMode) {
             cloudWalkie.stopTransmitting()
+            val heldCh = activeHeldWalkieChannel
+            val heldRole = activeHeldWalkieRole
+            val roomCode = _uiState.value.match?.roomCode
+            activeHeldWalkieChannel = null
+            activeHeldWalkieRole = null
+            if (heldCh != null && heldRole != null && !roomCode.isNullOrBlank()) {
+                viewModelScope.launch {
+                    cloudRepo.releaseWalkieLock(roomCode, heldCh, heldRole)
+                }
+            }
         } else {
             walkieEngine.stopTransmitting()
         }
@@ -2010,10 +3207,20 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         cloudChatGeneralJob?.cancel(); cloudChatGeneralJob = null
         cloudChatTeamJob?.cancel(); cloudChatTeamJob = null
         cloudClockJob?.cancel(); cloudClockJob = null
+        walkieLockGeneralJob?.cancel(); walkieLockGeneralJob = null
+        walkieLockTeamJob?.cancel(); walkieLockTeamJob = null
+        walkieAcquireJob?.cancel(); walkieAcquireJob = null
+        walkieRenewJob?.cancel(); walkieRenewJob = null
         cloudPositionListeners.forEach { it.remove() }
         cloudPositionListeners = emptyList()
         cloudBurstListeners.forEach { it.remove() }
         cloudBurstListeners = emptyList()
+        cloudDecoyListeners.forEach { it.remove() }
+        cloudDecoyListeners = emptyList()
+        cloudCoinsListener?.remove()
+        cloudCoinsListener = null
+        compassReplyListener?.remove()
+        compassReplyListener = null
     }
 
     fun stopSession(remoteDelete: Boolean = true) {
@@ -2021,6 +3228,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val activeCode = currentState.match?.roomCode
         val wasCloud = currentState.isCloudMode
         val wasHost = currentState.isHostMode
+        val heldCh = activeHeldWalkieChannel
+        val heldRole = activeHeldWalkieRole
+        pttPressed = false
+        pttPressToken++
+        activeHeldWalkieChannel = null
+        activeHeldWalkieRole = null
 
         cancelCloudObservers()
         hostTickJob?.cancel(); hostTickJob = null
@@ -2030,9 +3243,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         cloudWalkie.release()
         server?.stop(); server = null
 
-        if (remoteDelete && wasCloud && !activeCode.isNullOrBlank()) {
-            viewModelScope.launch {
-                cloudRepo.leaveRoom(activeCode, isHost = wasHost)
+        if (wasCloud && !activeCode.isNullOrBlank()) {
+            if (heldCh != null && heldRole != null) {
+                viewModelScope.launch {
+                    cloudRepo.releaseWalkieLock(activeCode, heldCh, heldRole)
+                }
+            }
+            if (remoteDelete) {
+                viewModelScope.launch {
+                    cloudRepo.leaveRoom(activeCode, isHost = wasHost)
+                }
             }
         }
 
@@ -2051,6 +3271,31 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         teamCloudMessages = emptyList()
         lastCloudSeenMessageIds = emptySet()
         initializedChatOnce = false
+        lastPositionsSubscriptionKey = null
+        lastBurstSubscriptionKey = null
+        lastDecoySubscriptionKey = null
+        latestDecoyBursts = emptyList()
+        latestMapCoins = emptyList()
+        claimingCoinIds.clear()
+        lastCoinSpawnMs = 0L
+        lastCloudLocationPushMs = 0L
+        lastCloudSyncWriteMs = 0L
+        lastVoiceBurstPruneMs = 0L
+        lastPushedPoint = null
+        lastPushedRole = null
+        lastPushedFound = null
+        lastPushedInStealth = null
+        lastCloudHostRevealState = false
+        lastCloudHostStealthState = false
+        lastCloudHostPhase = GamePhase.LOBBY
+        lastProcessedCompassRequestId = 0L
+        myMultiCloneShowUntilMs = 0L
+        myMultiCloneArmedPendingReveal = false
+        myMultiCloneSawRevealOpen = false
+        cloudSessionStartedMs = 0L
+        lastMicLevelEmitted = 0f
+        lastRecordedSecEmitted = -1
+        dismissProximityCompass()
         resetNarratorTracking()
 
         _uiState.update {
@@ -2061,14 +3306,246 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 connectedHostIp = "",
                 joinError = null,
                 lastRevealAlertState = false,
+                lastProcessedAlarmId = 0L,
                 chatMessages = emptyList(),
                 unreadChatCount = 0,
                 isChatOpen = false,
                 walkieReady = false,
                 isTransmittingLive = false,
                 liveMicLevel = 0f,
-                liveSpeaker = null
+                liveSpeaker = null,
+                walkieFloorGeneral = null,
+                walkieFloorTeam = null,
+                amIInStealthZone = false,
+                myMultiCloneActiveUntilMs = 0L,
+                isShopOpen = false,
+                nearbyCoin = null,
+                outOfZoneInnerRing = false
             )
+        }
+    }
+
+    // -------- Map Coins & Tactical In-Match Shop --------
+
+    fun setShopOpen(open: Boolean) {
+        _uiState.update { it.copy(isShopOpen = open) }
+    }
+
+    fun collectNearbyCoin() {
+        val coin = _uiState.value.nearbyCoin ?: return
+        claimCoinInternal(coin)
+    }
+
+    fun buyShopItem(item: ShopItemType) {
+        val state = _uiState.value
+        val match = state.match ?: return
+        val me = state.myPlayer ?: return
+        if (!match.rules.coinsShopEnabled || match.phase != GamePhase.SEEKING) return
+        if (item.roleFilter != null && item.roleFilter != me.role) {
+            showBanner("Este objeto solo está disponible para ${item.roleFilter.label.lowercase()}s")
+            return
+        }
+        if (item == ShopItemType.FLASH_SHRINK && !match.effectiveShrinkActive) {
+            showBanner("Cierre Relámpago solo está disponible con cierre de zona activo")
+            return
+        }
+        if (me.coins < item.cost) {
+            showBanner("Necesitas ${item.cost} monedas (tienes ${me.coins})")
+            return
+        }
+        val shadowCenter = if (item == ShopItemType.SHADOW_ZONE) {
+            state.myFix?.point ?: GeoMath.randomPointInsideArea(
+                match.area, match.shrinkProgress, marginFactor = 0.78, invertedShrink = match.invertedShrinkActive
+            )
+        } else null
+        val shadowRadius = (GeoMath.approximateActiveRadiusMeters(match.area, match.shrinkProgress) * 0.16)
+            .coerceIn(25.0, 55.0)
+
+        if (state.isCloudMode) {
+            viewModelScope.launch {
+                cloudRepo.purchaseShopEventTransaction(
+                    roomCode = match.roomCode,
+                    playerUid = me.id,
+                    playerName = me.name,
+                    item = item,
+                    shadowCenter = shadowCenter,
+                    shadowRadiusMeters = shadowRadius,
+                    isHider = me.role == PlayerRole.HIDER
+                ).onSuccess {
+                    _uiState.update { it.copy(isShopOpen = false) }
+                    vibratePulse(long = true)
+                    if (item == ShopItemType.RECHARGE_POWERUP) {
+                        showBanner("¡Power-up recargado (+1 uso)!")
+                        announceEvent("Has recargado un uso adicional de tu power-up.")
+                    } else {
+                        showBanner("Has activado «${item.title}»")
+                    }
+                }.onFailure { err ->
+                    showBanner(friendlyFirebaseError(err, err.message ?: "No se pudo completar la compra"))
+                }
+            }
+        } else {
+            val now = System.currentTimeMillis()
+            _uiState.update { st ->
+                val cur = st.match ?: return@update st
+                st.copy(
+                    isShopOpen = false,
+                    match = cur.copy(
+                        flashShrinkBonusProgress = if (item == ShopItemType.FLASH_SHRINK) (cur.flashShrinkBonusProgress + 0.20).coerceAtMost(1.0) else cur.flashShrinkBonusProgress,
+                        lastFlashShrinkId = if (item == ShopItemType.FLASH_SHRINK) now else cur.lastFlashShrinkId,
+                        lastFlashShrinkBy = if (item == ShopItemType.FLASH_SHRINK) me.name else cur.lastFlashShrinkBy,
+                        radarBlackoutUntilMs = if (item == ShopItemType.RADAR_BLACKOUT) now + 45_000L else cur.radarBlackoutUntilMs,
+                        revealActive = if (item == ShopItemType.RADAR_BLACKOUT) false else cur.revealActive,
+                        shadowZoneUntilMs = if (item == ShopItemType.SHADOW_ZONE) now + 35_000L else cur.shadowZoneUntilMs,
+                        stealthZonePresent = if (item == ShopItemType.SHADOW_ZONE) true else cur.stealthZonePresent,
+                        stealthZoneCenter = if (item == ShopItemType.SHADOW_ZONE) shadowCenter else cur.stealthZoneCenter,
+                        stealthZoneRadiusMeters = if (item == ShopItemType.SHADOW_ZONE) shadowRadius else cur.stealthZoneRadiusMeters,
+                        stealthZoneActive = if (item == ShopItemType.SHADOW_ZONE) true else cur.stealthZoneActive,
+                        lastShopEventId = now,
+                        lastShopEventBy = me.name,
+                        lastShopEventLabel = item.title,
+                        players = cur.players.map { p ->
+                            if (p.id != me.id) p
+                            else if (item == ShopItemType.RECHARGE_POWERUP) {
+                                if (p.role == PlayerRole.HIDER) p.copy(coins = p.coins - item.cost, multiCloneUsesLeft = (p.multiCloneUsesLeft + 1).coerceAtMost(5))
+                                else p.copy(coins = p.coins - item.cost, powerUpUsesLeft = (p.powerUpUsesLeft + 1).coerceAtMost(15), compassUsesLeft = (p.compassUsesLeft + 1).coerceAtMost(15))
+                            } else p.copy(coins = p.coins - item.cost)
+                        }
+                    )
+                )
+            }
+            vibratePulse(long = true)
+        }
+    }
+
+    private fun claimCoinInternal(coin: MapCoin) {
+        val state = _uiState.value
+        val match = state.match ?: return
+        val me = state.myPlayer ?: return
+        if (!claimingCoinIds.add(coin.id)) return
+        if (state.isCloudMode) {
+            viewModelScope.launch {
+                try {
+                    cloudRepo.claimCoinTransaction(match.roomCode, coin.id, me.id).onSuccess { gained ->
+                        if (gained > 0) {
+                            vibratePulse(long = false)
+                            showBanner("+$gained moneda recogida · ¡Úsala en la tienda!")
+                            announceEvent("Has recogido una moneda táctica.")
+                        }
+                    }
+                } finally {
+                    claimingCoinIds.remove(coin.id)
+                }
+            }
+        } else {
+            latestMapCoins = latestMapCoins.filterNot { it.id == coin.id }
+            claimingCoinIds.remove(coin.id)
+            _uiState.update { st ->
+                val cur = st.match ?: return@update st
+                st.copy(
+                    nearbyCoin = null,
+                    match = cur.copy(
+                        mapCoins = latestMapCoins,
+                        players = cur.players.map { if (it.id == me.id) it.copy(coins = it.coins + coin.value) else it }
+                    )
+                )
+            }
+            vibratePulse(long = false)
+            showBanner("+${coin.value} moneda recogida")
+        }
+    }
+
+    private fun evaluateLocalCoinAndZoneProximity(myPoint: GeoPoint) {
+        val state = _uiState.value
+        val match = state.match ?: return
+        val maxInnerOverride = state.streetAccessibility?.takeIf { it.verifiedFromOsm }?.safeMaxInnerRadiusMeters
+        val activePlay = match.phase == GamePhase.HIDING || match.phase == GamePhase.SEEKING
+        if (activePlay && (match.invertedShrinkActive || match.rules.coinsShopEnabled)) {
+            ensureStreetAccessibilityAnalyzed(match.area)
+        }
+        val innerHit = activePlay && GeoMath.isInsideInnerForbiddenRing(
+            myPoint, match.area, match.shrinkProgress, match.invertedShrinkActive, maxInnerOverride
+        )
+        val outsideAny = activePlay && !GeoMath.isInsideArea(
+            myPoint, match.area, match.shrinkProgress, match.invertedShrinkActive, maxInnerOverride
+        )
+        val now = System.currentTimeMillis()
+        if (outsideAny && now - lastOutOfZoneVibrateMs > 6_000L) {
+            lastOutOfZoneVibrateMs = now
+            vibratePulse(long = true)
+        }
+
+        var closestCoin: MapCoin? = null
+        if (match.rules.coinsShopEnabled && match.phase == GamePhase.SEEKING && match.mapCoins.isNotEmpty()) {
+            val ranked = match.mapCoins.minByOrNull { GeoMath.distanceMeters(myPoint, it.location) }
+            if (ranked != null) {
+                val dist = GeoMath.distanceMeters(myPoint, ranked.location)
+                if (dist <= 15.0) {
+                    claimCoinInternal(ranked)
+                } else if (dist <= 25.0) {
+                    closestCoin = ranked
+                }
+            }
+        }
+
+        if (state.outOfZoneInnerRing != innerHit || state.nearbyCoin?.id != closestCoin?.id) {
+            _uiState.update { it.copy(outOfZoneInnerRing = innerHit, nearbyCoin = closestCoin) }
+        }
+    }
+
+    private fun maintainHostCoins(
+        roomCode: String,
+        match: MatchSnapshot,
+        shrinkProg: Double,
+        nowMs: Long,
+        forceInitial: Boolean = false
+    ) {
+        val maxCoins = 3
+        val spawnIntervalMs = 75_000L
+        val streetInfo = _uiState.value.streetAccessibility?.takeIf { it.verifiedFromOsm }
+        val maxInnerOverride = streetInfo?.safeMaxInnerRadiusMeters
+        ensureStreetAccessibilityAnalyzed(match.area)
+
+        // Remove any existing coins that fell outside the shrinking zone or into the expanding inner ring
+        val invalid = latestMapCoins.filter {
+            !GeoMath.isInsideArea(it.location, match.area, shrinkProg, match.invertedShrinkActive, maxInnerOverride)
+        }
+        if (invalid.isNotEmpty()) {
+            invalid.forEach { coin ->
+                viewModelScope.launch { cloudRepo.deleteCoin(roomCode, coin.id) }
+            }
+        }
+
+        val validCoins = latestMapCoins.filterNot { it in invalid }
+        val shouldSpawnInitial = forceInitial && validCoins.isEmpty()
+        val shouldSpawnPeriodic = validCoins.size < maxCoins && (nowMs - lastCoinSpawnMs >= spawnIntervalMs)
+        if (!shouldSpawnInitial && !shouldSpawnPeriodic) return
+
+        val toSpawn = if (shouldSpawnInitial) 2 else 1
+        lastCoinSpawnMs = nowMs
+        val occupied = validCoins.map { it.location }.toMutableList()
+        repeat(toSpawn) { idx ->
+            val point = StreetAccessibilityAnalyzer.pickAccessiblePoint(
+                area = match.area,
+                rawShrinkProgress = shrinkProg,
+                invertedShrink = match.invertedShrinkActive,
+                existing = occupied,
+                minSeparationMeters = 40.0,
+                cached = streetInfo
+            ) ?: GeoMath.generateSpacedCoinPoint(
+                area = match.area,
+                rawShrinkProgress = shrinkProg,
+                invertedShrink = match.invertedShrinkActive,
+                existingCoins = occupied
+            )
+            occupied.add(point)
+            val coin = MapCoin(
+                id = "coin_${nowMs}_$idx",
+                location = point,
+                value = 1,
+                spawnedAtMs = nowMs
+            )
+            viewModelScope.launch { cloudRepo.spawnCoin(roomCode, coin) }
         }
     }
 
@@ -2111,6 +3588,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         cancelCloudObservers()
+        dismissProximityCompass()
         voiceHelper.release()
         walkieEngine.stop()
         cloudWalkie.release()

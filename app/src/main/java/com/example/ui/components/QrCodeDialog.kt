@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -11,14 +12,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -42,9 +46,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.example.qr.QrCodeUtil
+import com.example.ui.theme.AppPalette
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.MutedSlateText
-import com.example.ui.theme.SlateSurface
 
 @Composable
 fun JoinQrShareDialog(
@@ -53,6 +56,7 @@ fun JoinQrShareDialog(
     roomCode: String,
     onDismiss: () -> Unit
 ) {
+    val palette = AppPalette.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var webMode by remember { mutableStateOf(false) }
@@ -68,8 +72,9 @@ fun JoinQrShareDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = SlateSurface,
-            tonalElevation = 8.dp
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.outline),
+            shadowElevation = 10.dp
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
@@ -77,7 +82,8 @@ fun JoinQrShareDialog(
             ) {
                 Text(
                     text = "Invitar jugadores",
-                    style = MaterialTheme.typography.headlineSmall
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = palette.text
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -87,7 +93,7 @@ fun JoinQrShareDialog(
                         "Código ${roomCode.toCharArray().joinToString(" ")} · Red local"
                     },
                     style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MaterialTheme.colorScheme.primary
+                    color = palette.green
                 )
                 if (!isCloud) {
                     Spacer(Modifier.height(12.dp))
@@ -95,12 +101,22 @@ fun JoinQrShareDialog(
                         FilterChip(
                             selected = !webMode,
                             onClick = { webMode = false },
-                            label = { Text("QR App") }
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = palette.greenContainer,
+                                selectedLabelColor = palette.green
+                            ),
+                            label = { Text("QR App") },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         )
                         FilterChip(
                             selected = webMode,
                             onClick = { webMode = true },
-                            label = { Text("QR Navegador") }
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = palette.greenContainer,
+                                selectedLabelColor = palette.green
+                            ),
+                            label = { Text("QR Navegador") },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         )
                     }
                 }
@@ -125,7 +141,7 @@ fun JoinQrShareDialog(
                 Text(
                     text = link,
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MutedSlateText,
+                    color = palette.textMuted,
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(14.dp))
@@ -138,11 +154,14 @@ fun JoinQrShareDialog(
                             clipboard.setText(AnnotatedString(link))
                             Toast.makeText(context, "Enlace copiado", Toast.LENGTH_SHORT).show()
                         },
-                        modifier = Modifier.weight(1f)
+                        border = BorderStroke(1.dp, palette.outline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
                     ) {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = palette.text, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(6.dp))
-                        Text("Copiar")
+                        Text("Copiar", color = palette.text)
                     }
                     Button(
                         onClick = {
@@ -155,16 +174,22 @@ fun JoinQrShareDialog(
                             }
                             context.startActivity(Intent.createChooser(sendIntent, "Compartir enlace"))
                         },
-                        modifier = Modifier.weight(1f)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.green,
+                            contentColor = palette.onGreen
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
                     ) {
-                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(6.dp))
                         Text("Enviar")
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                TextButton(onClick = onDismiss) {
-                    Text("Cerrar")
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cerrar", color = palette.textMuted)
                 }
             }
         }
@@ -177,6 +202,7 @@ fun PingQrShareDialog(
     playerName: String,
     onDismiss: () -> Unit
 ) {
+    val palette = AppPalette.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val qrBitmap = remember(pingLink) { QrCodeUtil.generateQrBitmap(pingLink, 640) }
@@ -184,19 +210,24 @@ fun PingQrShareDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = SlateSurface,
-            tonalElevation = 8.dp
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.outline),
+            shadowElevation = 10.dp
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("Tu posición (QR / Enlace)", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "Tu posición (QR / Enlace)",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = palette.text
+                )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = "Envíalo al admin si jugáis sin la misma Wi-Fi",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MutedSlateText,
+                    color = palette.textMuted,
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(14.dp))
@@ -226,11 +257,14 @@ fun PingQrShareDialog(
                             clipboard.setText(AnnotatedString(pingLink))
                             Toast.makeText(context, "Enlace GPS copiado", Toast.LENGTH_SHORT).show()
                         },
-                        modifier = Modifier.weight(1f)
+                        border = BorderStroke(1.dp, palette.outline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
                     ) {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = palette.text, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(6.dp))
-                        Text("Copiar")
+                        Text("Copiar", color = palette.text)
                     }
                     Button(
                         onClick = {
@@ -243,15 +277,21 @@ fun PingQrShareDialog(
                             }
                             context.startActivity(Intent.createChooser(sendIntent, "Enviar posición"))
                         },
-                        modifier = Modifier.weight(1f)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.green,
+                            contentColor = palette.onGreen
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
                     ) {
-                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(6.dp))
                         Text("Enviar")
                     }
                 }
-                TextButton(onClick = onDismiss) {
-                    Text("Cerrar")
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cerrar", color = palette.textMuted)
                 }
             }
         }

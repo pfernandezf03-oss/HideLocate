@@ -142,13 +142,13 @@ private fun buildBriefingScenes(match: MatchSnapshot): List<BriefingScene> {
             "El modo de juego es Pueblo o Ciudad: toda la zona urbana está abierta sin cierre automático. No salgáis de los límites acordados."
         AreaType.CIRCLE ->
             if (area.shrinkEnabled) {
-                "El área de juego es circular y se irá cerrando progresivamente, desde ${GeoMath.formatDistance(area.initialRadiusMeters)} hasta ${GeoMath.formatDistance(area.finalRadiusMeters)}."
+                "El área de juego es circular y se irá cerrando progresivamente, desde ${GeoMath.formatDistance(area.initialRadiusMeters)} hasta ${GeoMath.formatDistance(area.finalRadiusMeters)}. Además, en una de cada cinco partidas se activa el Cierre Invertido: el borde exterior permanece fijo y un círculo interior prohibido se expande hacia fuera. Y en una de cada cuatro partidas ocurre un Cierre Relámpago que acelera el cierre antes de tiempo."
             } else {
                 "El área de juego es un círculo fijo de ${GeoMath.formatDistance(area.initialRadiusMeters)} de radio."
             }
         AreaType.CUSTOM ->
             if (area.shrinkEnabled) {
-                "Jugáis en un área personalizada con cierre progresivo hasta el ${(area.customFinalScale * 100).toInt()} por ciento de su tamaño."
+                "Jugáis en un área personalizada con cierre progresivo hasta el ${(area.customFinalScale * 100).toInt()} por ciento de su tamaño. Puede activarse el Cierre Invertido, con un círculo prohibido que crece desde el centro, o un Cierre Relámpago aleatorio que acelera la fase."
             } else {
                 "Jugáis en un área personalizada fija dibujada en el mapa. Manteneos dentro del polígono."
             }
@@ -157,10 +157,10 @@ private fun buildBriefingScenes(match: MatchSnapshot): List<BriefingScene> {
     val areaHighlight = when (area.type) {
         AreaType.CITY -> "Pueblo / Ciudad · Zona abierta"
         AreaType.CIRCLE -> if (area.shrinkEnabled) {
-            "${GeoMath.formatDistance(area.initialRadiusMeters)} → ${GeoMath.formatDistance(area.finalRadiusMeters)}"
+            "${GeoMath.formatDistance(area.initialRadiusMeters)} → ${GeoMath.formatDistance(area.finalRadiusMeters)} · Invertido 1/5 · Relámpago 1/4"
         } else "Radio fijo ${GeoMath.formatDistance(area.initialRadiusMeters)}"
         AreaType.CUSTOM -> if (area.shrinkEnabled) {
-            "Polígono · Cierre al ${(area.customFinalScale * 100).toInt()}%"
+            "Polígono · Cierre al ${(area.customFinalScale * 100).toInt()}% · Invertido 1/5"
         } else "Polígono personalizado fijo"
     }
 
@@ -173,16 +173,37 @@ private fun buildBriefingScenes(match: MatchSnapshot): List<BriefingScene> {
             val unlockTxt = if (rules.soundPowerUpUnlockAfterSeconds > 0) {
                 "a partir de los ${GeoMath.formatMinutes(rules.soundPowerUpUnlockAfterSeconds / 60)}"
             } else "desde el principio"
-            append("Los cazadores tienen ${rules.soundPowerUpUsesPerHunter} usos de alarma sonora $unlockTxt. ")
+            append("Alarma sonora: ${rules.soundPowerUpUsesPerHunter} usos $unlockTxt. ")
         }
-        append("Además, tenéis chat general, chat privado de equipo y walkie-talkie en vivo.")
+        if (rules.compassPowerUpEnabled && rules.compassPowerUpUsesPerHunter > 0) {
+            append("Brújula de Proximidad: los cazadores tienen ${rules.compassPowerUpUsesPerHunter} usos para orientarse con el giroscopio antes de los dos tercios de la partida. ")
+        }
+        if (rules.multiCloneEnabled && rules.multiCloneUsesPerHider > 0) {
+            append("Multiclón GPS: los escondidos tienen ${rules.multiCloneUsesPerHider} usos para desplegar diez ubicaciones falsas en la zona segura. ")
+        }
+        if (rules.coinsShopEnabled) {
+            append("Durante la partida aparecerán pocas monedas doradas en la zona segura: recógelas a menos de quince metros para abrir la Tienda táctica e invocar eventos como Cierre Relámpago, Apagón de Radar, Zona de Sombra o recargar un power-up. ")
+        }
+        append("Además, en una de cada tres partidas aparece el Círculo de Sigilo durante un radar aleatorio para ocultar a quien entre dentro. Y tenéis chat y walkie-talkie en vivo.")
     }
 
     val powerHighlight = buildString {
-        if (rules.hunterSeparationEnabled) append("Máx. ${rules.maxHunterSeparationMeters.toInt()} m · ")
-        if (rules.soundPowerUpEnabled && rules.soundPowerUpUsesPerHunter > 0) {
-            append("Alarma ×${rules.soundPowerUpUsesPerHunter}")
-        } else append("Walkie-talkie + Chat")
+        val badges = buildList {
+            if (rules.soundPowerUpEnabled && rules.soundPowerUpUsesPerHunter > 0) {
+                add("Alarma ×${rules.soundPowerUpUsesPerHunter}")
+            }
+            if (rules.compassPowerUpEnabled && rules.compassPowerUpUsesPerHunter > 0) {
+                add("Brújula ×${rules.compassPowerUpUsesPerHunter}")
+            }
+            if (rules.multiCloneEnabled && rules.multiCloneUsesPerHider > 0) {
+                add("Multiclón ×${rules.multiCloneUsesPerHider}")
+            }
+            if (rules.coinsShopEnabled) {
+                add("Tienda")
+            }
+            add("Sigilo 1/3")
+        }
+        append(badges.joinToString(" · "))
     }
 
     val meetingNarration = if (area.meetingZoneEnabled && area.meetingPoint != null) {

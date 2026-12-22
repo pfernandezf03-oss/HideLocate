@@ -2,10 +2,12 @@ package com.example.data
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.GeoPoint
 import com.example.model.SavedPolygonPreset
+import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -18,6 +20,8 @@ class PreferencesStore(private val context: Context) {
     private val playerIdKey = stringPreferencesKey("player_id")
     private val playerNameKey = stringPreferencesKey("player_name")
     private val presetsKey = stringPreferencesKey("saved_polygon_presets")
+    private val walkieVolumeKey = floatPreferencesKey("walkie_volume")
+    private val themeModeKey = stringPreferencesKey("theme_mode")
 
     val playerNameFlow: Flow<String> = context.esconditeDataStore.data.map { prefs ->
         prefs[playerNameKey].orEmpty()
@@ -29,6 +33,21 @@ class PreferencesStore(private val context: Context) {
 
     val presetsFlow: Flow<List<SavedPolygonPreset>> = context.esconditeDataStore.data.map { prefs ->
         parsePresets(prefs[presetsKey].orEmpty())
+    }
+
+    val walkieVolumeFlow: Flow<Float> = context.esconditeDataStore.data.map { prefs ->
+        (prefs[walkieVolumeKey] ?: DEFAULT_WALKIE_VOLUME).coerceIn(0f, MAX_WALKIE_VOLUME)
+    }
+
+    val themeModeFlow: Flow<ThemeMode> = context.esconditeDataStore.data.map { prefs ->
+        val raw = prefs[themeModeKey]
+        ThemeMode.entries.firstOrNull { it.name == raw } ?: ThemeMode.DARK
+    }
+
+    suspend fun saveThemeMode(mode: ThemeMode) {
+        context.esconditeDataStore.edit { prefs ->
+            prefs[themeModeKey] = mode.name
+        }
     }
 
     suspend fun ensurePlayerId(): String {
@@ -49,6 +68,13 @@ class PreferencesStore(private val context: Context) {
     suspend fun savePlayerName(name: String) {
         context.esconditeDataStore.edit { prefs ->
             prefs[playerNameKey] = name.trim().take(24)
+        }
+    }
+
+    suspend fun saveWalkieVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, MAX_WALKIE_VOLUME)
+        context.esconditeDataStore.edit { prefs ->
+            prefs[walkieVolumeKey] = clamped
         }
     }
 
@@ -85,5 +111,10 @@ class PreferencesStore(private val context: Context) {
                 })
             }
         }.toString()
+    }
+
+    companion object {
+        const val DEFAULT_WALKIE_VOLUME = 1.5f
+        const val MAX_WALKIE_VOLUME = 2.0f
     }
 }

@@ -3,14 +3,16 @@ package com.example.ui.components
 import android.graphics.Bitmap
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,10 +33,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,8 +63,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.geo.GeoMath
@@ -68,9 +74,13 @@ import com.example.geo.OsmTileCache
 import com.example.geo.TileResult
 import com.example.model.AreaConfig
 import com.example.model.AreaType
+import com.example.model.DecoyBurst
 import com.example.model.GeoPoint
+import com.example.model.MapCoin
 import com.example.model.PlayerRole
 import com.example.model.PlayerState
+import com.example.ui.theme.AppPalette
+import com.example.ui.theme.HideLocatePalette
 import com.example.ui.theme.HunterCoral
 import com.example.ui.theme.IceText
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -84,7 +94,14 @@ import com.example.ui.theme.SlateSurface
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.roundToInt
+
+private const val MIN_MAP_ZOOM = 11f
+private const val MAX_MAP_ZOOM = 19f
+private const val MIN_TILE_ZOOM = 11
+private const val MAX_TILE_ZOOM = 19
 
 @Composable
 fun TacticalMapRadar(
@@ -103,13 +120,39 @@ fun TacticalMapRadar(
     onMapTap: ((GeoPoint) -> Unit)? = null,
     showVertexNumbers: Boolean = false,
     hunterSeparationEnabled: Boolean = false,
-    maxHunterSeparationMeters: Double = 50.0
+    maxHunterSeparationMeters: Double = 50.0,
+    stealthZoneActive: Boolean = false,
+    stealthZoneCenter: GeoPoint? = null,
+    stealthZoneRadiusMeters: Double = 35.0,
+    decoyBursts: List<DecoyBurst> = emptyList(),
+    invertedShrinkActive: Boolean = false,
+    invertedMaxInnerOverrideMeters: Double? = null,
+    coins: List<MapCoin> = emptyList(),
+    radarBlackoutActive: Boolean = false,
+    bottomOverlayPadding: Dp = 0.dp,
+    topOverlayPadding: Dp = 0.dp
 ) {
-    var zoom by remember { mutableIntStateOf(initialZoom.coerceIn(12, 18)) }
+    val palette = AppPalette.current
+    val animatedShrink by animateFloatAsState(
+        targetValue = shrinkProgress.toFloat().coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 480),
+        label = "animated_shrink"
+    )
+    val smoothShrink = animatedShrink.toDouble()
+    var zoomLevel by remember { mutableFloatStateOf(initialZoom.toFloat().coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)) }
+    val tileZoom = zoomLevel.roundToInt().coerceIn(MIN_TILE_ZOOM, MAX_TILE_ZOOM)
+    val tileScale = 2.0.pow((zoomLevel - tileZoom).toDouble())
+    val tilePx = 256.0 * tileScale
     var viewCenter by remember(area.center.lat, area.center.lng) {
         mutableStateOf(area.center)
     }
     var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
+    val coroutineScope = rememberCoroutineScope()
+    var zoomAnimJob by remember { mutableStateOf<Job?>(null) }
+    val currentZoomLevel by rememberUpdatedState(zoomLevel)
+    val currentCenter by rememberUpdatedState(viewCenter)
+    val currentOnMapTap by rememberUpdatedState(onMapTap)
+    val currentCanvasSize by rememberUpdatedState(canvasSize)
     val loadedTiles = remember { mutableStateMapOf<String, TileResult>() }
     val textMeasurer = rememberTextMeasurer()
     val textLayoutCache = remember {
@@ -123,8 +166,16 @@ fun TacticalMapRadar(
     val dashEffectShort = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f)) }
     val dashEffectSubtle = remember { PathEffect.dashPathEffect(floatArrayOf(8f, 10f)) }
 
-    // Only animate when radar reveal or meeting zone pulse is actively needed (saves CPU/GPU & battery)
-    val shouldAnimatePulse = revealActive || (area.meetingZoneEnabled && area.meetingPoint != null)
+    val nowMs = System.currentTimeMillis()
+    val hasActiveInstantDecoy = remember(decoyBursts, nowMs / 1000L) {
+        decoyBursts.any { it.showNow && it.activeUntilMs > nowMs }
+    }
+    // Only animate when radar reveal, stealth circle, active decoy pulse, coins, or meeting zone pulse is actively needed
+    val shouldAnimatePulse = (revealActive && !radarBlackoutActive) ||
+        stealthZoneActive ||
+        hasActiveInstantDecoy ||
+        coins.isNotEmpty() ||
+        (area.meetingZoneEnabled && area.meetingPoint != null)
     val sweepAngle: Float
     val pulse: Float
     if (shouldAnimatePulse) {
@@ -151,25 +202,30 @@ fun TacticalMapRadar(
     }
 
     // Preload visible topographic tiles concurrently in background (degrades gracefully to offline grid)
-    val centerTile = remember(viewCenter, zoom) {
-        GeoMath.latLngToTileXY(viewCenter.lat, viewCenter.lng, zoom)
+    val centerTile = remember(viewCenter, tileZoom) {
+        GeoMath.latLngToTileXY(viewCenter.lat, viewCenter.lng, tileZoom)
     }
-    LaunchedEffect(viewCenter.lat, viewCenter.lng, zoom, canvasSize) {
+    val tileFetchKeyX = floor(centerTile.first * 2.0).toInt()
+    val tileFetchKeyY = floor(centerTile.second * 2.0).toInt()
+    LaunchedEffect(tileZoom, tileFetchKeyX, tileFetchKeyY, canvasSize) {
         if (canvasSize.width <= 1) return@LaunchedEffect
-        val tileSizePx = 256f
+        val curTilePx = tilePx.toFloat().coerceAtLeast(64f)
         val halfW = canvasSize.width / 2f
         val halfH = canvasSize.height / 2f
-        val minTx = floor(centerTile.first - halfW / tileSizePx).toInt()
-        val maxTx = ceil(centerTile.first + halfW / tileSizePx).toInt()
-        val minTy = floor(centerTile.second - halfH / tileSizePx).toInt()
-        val maxTy = ceil(centerTile.second + halfH / tileSizePx).toInt()
+        val minTx = floor(centerTile.first - halfW / curTilePx).toInt()
+        val maxTx = ceil(centerTile.first + halfW / curTilePx).toInt()
+        val minTy = floor(centerTile.second - halfH / curTilePx).toInt()
+        val maxTy = ceil(centerTile.second + halfH / curTilePx).toInt()
 
-        // Keep in-composable tile snapshot bounded for long 5h matches
-        if (loadedTiles.size > 96) {
+        // Keep in-composable tile snapshot bounded for long 5h matches while keeping parent tiles warm
+        if (loadedTiles.size > 112) {
             val keepKeys = buildSet {
                 for (ty in (minTy - 1)..(maxTy + 1)) {
                     for (tx in (minTx - 1)..(maxTx + 1)) {
-                        add("$zoom/$tx/$ty")
+                        add("$tileZoom/$tx/$ty")
+                        if (tileZoom > MIN_TILE_ZOOM) {
+                            add("${tileZoom - 1}/${tx / 2}/${ty / 2}")
+                        }
                     }
                 }
             }
@@ -180,9 +236,9 @@ fun TacticalMapRadar(
         val missing = mutableListOf<Pair<Int, Int>>()
         for (ty in minTy..maxTy) {
             for (tx in minTx..maxTx) {
-                val key = "$zoom/$tx/$ty"
+                val key = "$tileZoom/$tx/$ty"
                 if (!loadedTiles.containsKey(key)) {
-                    val cached = tileCache.getMemoryCached(zoom, tx, ty)
+                    val cached = tileCache.getMemoryCached(tileZoom, tx, ty)
                     if (cached != null) {
                         loadedTiles[key] = cached
                     } else {
@@ -194,9 +250,9 @@ fun TacticalMapRadar(
         if (missing.isNotEmpty()) {
             coroutineScope {
                 missing.forEach { (tx, ty) ->
-                    val key = "$zoom/$tx/$ty"
+                    val key = "$tileZoom/$tx/$ty"
                     launch {
-                        val bmp = tileCache.loadTile(zoom, tx, ty)
+                        val bmp = tileCache.loadTile(tileZoom, tx, ty)
                         if (bmp != null) loadedTiles[key] = bmp
                     }
                 }
@@ -204,45 +260,127 @@ fun TacticalMapRadar(
         }
     }
 
+    fun applyZoomAndPan(
+        centroid: Offset,
+        pan: Offset,
+        zoomFactor: Float,
+        size: IntSize = currentCanvasSize
+    ) {
+        val oldZoom = currentZoomLevel
+        val oldTileZoom = oldZoom.roundToInt().coerceIn(MIN_TILE_ZOOM, MAX_TILE_ZOOM)
+        val oldTilePx = 256.0 * 2.0.pow((oldZoom - oldTileZoom).toDouble())
+        val cx = size.width / 2.0
+        val cy = size.height / 2.0
+        val oldCenterTile = GeoMath.latLngToTileXY(currentCenter.lat, currentCenter.lng, oldTileZoom)
+        val anchorPt = GeoMath.tileXYToLatLng(
+            oldCenterTile.first + (centroid.x - cx) / oldTilePx,
+            oldCenterTile.second + (centroid.y - cy) / oldTilePx,
+            oldTileZoom
+        )
+
+        val zoomDelta = if (zoomFactor > 0f && zoomFactor.isFinite()) {
+            (ln(zoomFactor.toDouble()) / ln(2.0)).toFloat()
+        } else 0f
+        val newZoom = (oldZoom + zoomDelta).coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
+        val newTileZoom = newZoom.roundToInt().coerceIn(MIN_TILE_ZOOM, MAX_TILE_ZOOM)
+        val newTilePx = 256.0 * 2.0.pow((newZoom - newTileZoom).toDouble())
+        val anchorNewTile = GeoMath.latLngToTileXY(anchorPt.lat, anchorPt.lng, newTileZoom)
+        viewCenter = GeoMath.tileXYToLatLng(
+            anchorNewTile.first - (centroid.x + pan.x - cx) / newTilePx,
+            anchorNewTile.second - (centroid.y + pan.y - cy) / newTilePx,
+            newTileZoom
+        )
+        zoomLevel = newZoom
+    }
+
+    fun animateZoomTo(targetZoom: Float, anchor: Offset? = null) {
+        val size = currentCanvasSize
+        if (size.width <= 1 || size.height <= 1) {
+            zoomLevel = targetZoom.coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
+            return
+        }
+        zoomAnimJob?.cancel()
+        val clampedTarget = targetZoom.coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
+        val startZoom = currentZoomLevel
+        val startCenter = currentCenter
+        val cx = size.width / 2.0
+        val cy = size.height / 2.0
+        val anchorPx = anchor ?: Offset(cx.toFloat(), cy.toFloat())
+        val startTileZoom = startZoom.roundToInt().coerceIn(MIN_TILE_ZOOM, MAX_TILE_ZOOM)
+        val startTilePx = 256.0 * 2.0.pow((startZoom - startTileZoom).toDouble())
+        val startCenterTile = GeoMath.latLngToTileXY(startCenter.lat, startCenter.lng, startTileZoom)
+        val anchorPt = GeoMath.tileXYToLatLng(
+            startCenterTile.first + (anchorPx.x - cx) / startTilePx,
+            startCenterTile.second + (anchorPx.y - cy) / startTilePx,
+            startTileZoom
+        )
+        zoomAnimJob = coroutineScope.launch {
+            animate(
+                initialValue = startZoom,
+                targetValue = clampedTarget,
+                animationSpec = tween(durationMillis = 220)
+            ) { value, _ ->
+                val z = value.coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
+                val tz = z.roundToInt().coerceIn(MIN_TILE_ZOOM, MAX_TILE_ZOOM)
+                val tPx = 256.0 * 2.0.pow((z - tz).toDouble())
+                val anchorTile = GeoMath.latLngToTileXY(anchorPt.lat, anchorPt.lng, tz)
+                viewCenter = GeoMath.tileXYToLatLng(
+                    anchorTile.first - (anchorPx.x - cx) / tPx,
+                    anchorTile.second - (anchorPx.y - cy) / tPx,
+                    tz
+                )
+                zoomLevel = z
+            }
+        }
+    }
+
     fun project(pt: GeoPoint): Offset {
-        val (tx, ty) = GeoMath.latLngToTileXY(pt.lat, pt.lng, zoom)
+        val (tx, ty) = GeoMath.latLngToTileXY(pt.lat, pt.lng, tileZoom)
         val cx = canvasSize.width / 2f
         val cy = canvasSize.height / 2f
-        val dx = ((tx - centerTile.first) * 256.0).toFloat()
-        val dy = ((ty - centerTile.second) * 256.0).toFloat()
+        val dx = ((tx - centerTile.first) * tilePx).toFloat()
+        val dy = ((ty - centerTile.second) * tilePx).toFloat()
         return Offset(cx + dx, cy + dy)
     }
 
-    fun unproject(offset: Offset): GeoPoint {
-        val cx = canvasSize.width / 2f
-        val cy = canvasSize.height / 2f
-        val tx = centerTile.first + (offset.x - cx) / 256.0
-        val ty = centerTile.second + (offset.y - cy) / 256.0
-        return GeoMath.tileXYToLatLng(tx, ty, zoom)
+    fun unprojectAtCurrentState(offset: Offset): GeoPoint {
+        val z = currentZoomLevel
+        val tz = z.roundToInt().coerceIn(MIN_TILE_ZOOM, MAX_TILE_ZOOM)
+        val tPx = 256.0 * 2.0.pow((z - tz).toDouble())
+        val size = currentCanvasSize
+        val cTile = GeoMath.latLngToTileXY(currentCenter.lat, currentCenter.lng, tz)
+        val tx = cTile.first + (offset.x - size.width / 2.0) / tPx
+        val ty = cTile.second + (offset.y - size.height / 2.0) / tPx
+        return GeoMath.tileXYToLatLng(tx, ty, tz)
     }
 
     Box(
         modifier = modifier
-            .background(ObsidianBg)
+            .background(palette.bg)
             .onSizeChanged { canvasSize = it }
     ) {
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(zoom, viewCenter, onMapTap) {
-                    detectTapGestures { offset ->
-                        onMapTap?.invoke(unproject(offset))
-                    }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = if (onMapTap == null) {
+                            { offset ->
+                                val nextZoom = (floor(currentZoomLevel) + 1f).coerceAtMost(MAX_MAP_ZOOM)
+                                animateZoomTo(nextZoom, anchor = offset)
+                            }
+                        } else null,
+                        onTap = { offset ->
+                            currentOnMapTap?.invoke(unprojectAtCurrentState(offset))
+                        }
+                    )
                 }
-                .pointerInput(zoom) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        val (tx, ty) = GeoMath.latLngToTileXY(viewCenter.lat, viewCenter.lng, zoom)
-                        viewCenter = GeoMath.tileXYToLatLng(
-                            tx - dragAmount.x / 256.0,
-                            ty - dragAmount.y / 256.0,
-                            zoom
-                        )
+                .pointerInput(Unit) {
+                    detectTransformGestures(panZoomLock = false) { centroid, pan, zoomFactor, _ ->
+                        if (zoomFactor != 1f || pan != Offset.Zero) {
+                            zoomAnimJob?.cancel()
+                            applyZoomAndPan(centroid = centroid, pan = pan, zoomFactor = zoomFactor)
+                        }
                     }
                 }
         ) {
@@ -251,42 +389,67 @@ fun TacticalMapRadar(
             val cx = w / 2f
             val cy = h / 2f
 
-            // 1. Offline dark tactical backdrop
-            drawRect(color = ObsidianBg)
+            // 1. Offline adaptive backdrop
+            drawRect(color = palette.bg)
 
-            // 2. Topographic relief map tiles (OpenTopoMap with OSM fallback)
+            // 2. Topographic relief map tiles (OpenTopoMap with OSM fallback) scaled smoothly during pinch zoom
             var drewAnyTile = false
-            val minTx = floor(centerTile.first - cx / 256f).toInt()
-            val maxTx = ceil(centerTile.first + cx / 256f).toInt()
-            val minTy = floor(centerTile.second - cy / 256f).toInt()
-            val maxTy = ceil(centerTile.second + cy / 256f).toInt()
+            val curTilePx = tilePx
+            val minTx = floor(centerTile.first - cx / curTilePx).toInt()
+            val maxTx = ceil(centerTile.first + cx / curTilePx).toInt()
+            val minTy = floor(centerTile.second - cy / curTilePx).toInt()
+            val maxTy = ceil(centerTile.second + cy / curTilePx).toInt()
+            val tileAlpha = if (palette.isDark) 0.76f else 0.96f
             for (ty in minTy..maxTy) {
                 for (tx in minTx..maxTx) {
-                    val tileRes = loadedTiles["$zoom/$tx/$ty"]
+                    val left = floor(cx + (tx - centerTile.first) * curTilePx).toInt()
+                    val top = floor(cy + (ty - centerTile.second) * curTilePx).toInt()
+                    val right = ceil(cx + (tx + 1 - centerTile.first) * curTilePx).toInt()
+                    val bottom = ceil(cy + (ty + 1 - centerTile.second) * curTilePx).toInt()
+                    val dstW = (right - left).coerceAtLeast(1)
+                    val dstH = (bottom - top).coerceAtLeast(1)
+                    val tileRes = loadedTiles["$tileZoom/$tx/$ty"]
                     if (tileRes != null) {
                         drewAnyTile = true
-                        val left = (cx + (tx - centerTile.first) * 256.0).roundToInt()
-                        val top = (cy + (ty - centerTile.second) * 256.0).roundToInt()
                         drawImage(
                             image = tileRes.imageBitmap,
                             dstOffset = IntOffset(left, top),
-                            dstSize = IntSize(257, 257),
-                            alpha = 0.74f
+                            dstSize = IntSize(dstW, dstH),
+                            alpha = tileAlpha
                         )
+                    } else if (tileZoom > MIN_TILE_ZOOM && tx >= 0 && ty >= 0) {
+                        val parentRes = loadedTiles["${tileZoom - 1}/${tx / 2}/${ty / 2}"]
+                        if (parentRes != null) {
+                            drewAnyTile = true
+                            val srcW = (parentRes.imageBitmap.width / 2).coerceAtLeast(1)
+                            val srcH = (parentRes.imageBitmap.height / 2).coerceAtLeast(1)
+                            val srcX = (tx % 2) * srcW
+                            val srcY = (ty % 2) * srcH
+                            drawImage(
+                                image = parentRes.imageBitmap,
+                                srcOffset = IntOffset(srcX, srcY),
+                                srcSize = IntSize(srcW, srcH),
+                                dstOffset = IntOffset(left, top),
+                                dstSize = IntSize(dstW, dstH),
+                                alpha = tileAlpha
+                            )
+                        }
                     }
                 }
             }
 
-            // Light tactical vignette so relief contour lines remain crisp & readable
+            // Subtle vignette so contour lines and overlays stay sharp in both Light and Dark themes
             drawRect(
-                color = if (drewAnyTile) Color(0x440B1218) else ObsidianBg
+                color = if (drewAnyTile) {
+                    if (palette.isDark) Color(0x400B1218) else Color(0x14FFFFFF)
+                } else palette.bg
             )
 
             // 3. Tactical radar rings & topographic contour grid
-            drawTacticalGrid(w, h, drewAnyTile)
+            drawTacticalGrid(w, h, drewAnyTile, palette)
 
             // 4. Area overlays (CITY, CIRCLE, CUSTOM polygon)
-            val mpp = GeoMath.metersPerPixel(viewCenter.lat, zoom).toFloat().coerceAtLeast(0.05f)
+            val mpp = (GeoMath.metersPerPixel(viewCenter.lat, tileZoom) / tileScale).toFloat().coerceAtLeast(0.05f)
             when (area.type) {
                 AreaType.CITY -> {
                     val centerPx = project(area.center)
@@ -306,50 +469,111 @@ fun TacticalMapRadar(
                 AreaType.CIRCLE -> {
                     val centerPx = project(area.center)
                     val initialR = (area.initialRadiusMeters / mpp).toFloat()
-                    val currentR = (GeoMath.currentCircleRadiusMeters(area, shrinkProgress) / mpp).toFloat()
-                    val finalR = (area.finalRadiusMeters.coerceAtMost(area.initialRadiusMeters) / mpp).toFloat()
-
-                    // Outer initial boundary reference
-                    if (area.shrinkEnabled && shrinkProgress > 0.01) {
+                    if (invertedShrinkActive && area.shrinkEnabled) {
+                        // Fixed outer boundary; inner forbidden circle expands from center toward edges
                         drawCircle(
-                            color = MutedSlateText.copy(alpha = 0.35f),
+                            color = RadarGreen.copy(alpha = 0.08f),
+                            radius = initialR,
+                            center = centerPx
+                        )
+                        drawCircle(
+                            color = RadarGreen,
                             radius = initialR,
                             center = centerPx,
-                            style = Stroke(width = 1.5.dp.toPx(), pathEffect = dashEffectSubtle)
+                            style = Stroke(width = 2.6.dp.toPx())
                         )
-                    }
-                    // Current safe zone
-                    drawCircle(
-                        color = RadarGreen.copy(alpha = 0.11f),
-                        radius = currentR,
-                        center = centerPx
-                    )
-                    drawCircle(
-                        color = RadarGreen,
-                        radius = currentR,
-                        center = centerPx,
-                        style = Stroke(width = 2.5.dp.toPx())
-                    )
-                    // Final shrink target ring
-                    if (area.shrinkEnabled) {
+                        val geomMaxInner = GeoMath.invertedMaxInnerRadiusMeters(area)
+                        val effectiveMaxInner = invertedMaxInnerOverrideMeters?.coerceIn(geomMaxInner * 0.2, geomMaxInner) ?: geomMaxInner
+                        val maxInnerR = (effectiveMaxInner / mpp).toFloat()
                         drawCircle(
-                            color = SignalAmber.copy(alpha = 0.85f),
-                            radius = finalR,
+                            color = SignalAmber.copy(alpha = 0.75f),
+                            radius = maxInnerR,
                             center = centerPx,
-                            style = Stroke(
-                                width = 2.dp.toPx(),
-                                pathEffect = dashEffectLong
-                            )
+                            style = Stroke(width = 1.8.dp.toPx(), pathEffect = dashEffectLong)
                         )
+                        val inner = GeoMath.invertedInnerCircle(area, smoothShrink, invertedMaxInnerOverrideMeters)
+                        if (inner != null && inner.second > 0.5) {
+                            val ip = project(inner.first)
+                            val ir = (inner.second / mpp).toFloat()
+                            drawCircle(
+                                color = HunterCoral.copy(alpha = 0.24f),
+                                radius = ir,
+                                center = ip
+                            )
+                            drawCircle(
+                                color = HunterCoral,
+                                radius = ir,
+                                center = ip,
+                                style = Stroke(width = 2.6.dp.toPx())
+                            )
+                            val zLabel = textLayoutCache.getOrPut("zona_prohibida") {
+                                textMeasurer.measure(
+                                    text = "ZONA PROHIBIDA",
+                                    style = TextStyle(
+                                        color = HunterCoral,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.sp
+                                    )
+                                )
+                            }
+                            drawRoundRect(
+                                color = ObsidianBg.copy(alpha = 0.88f),
+                                topLeft = Offset(ip.x - zLabel.size.width / 2f - 6f, ip.y - zLabel.size.height / 2f - 3f),
+                                size = androidx.compose.ui.geometry.Size(zLabel.size.width + 12f, zLabel.size.height + 6f),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f)
+                            )
+                            drawText(
+                                zLabel,
+                                topLeft = Offset(ip.x - zLabel.size.width / 2f, ip.y - zLabel.size.height / 2f)
+                            )
+                        }
+                    } else {
+                        val currentR = (GeoMath.currentCircleRadiusMeters(area, smoothShrink) / mpp).toFloat()
+                        val finalR = (area.finalRadiusMeters.coerceAtMost(area.initialRadiusMeters) / mpp).toFloat()
+
+                        // Outer initial boundary reference
+                        if (area.shrinkEnabled && shrinkProgress > 0.01) {
+                            drawCircle(
+                                color = MutedSlateText.copy(alpha = 0.35f),
+                                radius = initialR,
+                                center = centerPx,
+                                style = Stroke(width = 1.5.dp.toPx(), pathEffect = dashEffectSubtle)
+                            )
+                        }
+                        // Current safe zone
+                        drawCircle(
+                            color = RadarGreen.copy(alpha = 0.11f),
+                            radius = currentR,
+                            center = centerPx
+                        )
+                        drawCircle(
+                            color = RadarGreen,
+                            radius = currentR,
+                            center = centerPx,
+                            style = Stroke(width = 2.5.dp.toPx())
+                        )
+                        // Final shrink target ring
+                        if (area.shrinkEnabled) {
+                            drawCircle(
+                                color = SignalAmber.copy(alpha = 0.85f),
+                                radius = finalR,
+                                center = centerPx,
+                                style = Stroke(
+                                    width = 2.dp.toPx(),
+                                    pathEffect = dashEffectLong
+                                )
+                            )
+                        }
                     }
                 }
 
                 AreaType.CUSTOM -> {
                     val basePoly = area.polygon
-                    val curPoly = GeoMath.currentPolygon(area, shrinkProgress)
+                    val curPoly = if (invertedShrinkActive) basePoly else GeoMath.currentPolygon(area, smoothShrink)
                     val finPoly = GeoMath.finalPolygon(area)
 
-                    if (basePoly.size >= 3 && area.shrinkEnabled && shrinkProgress > 0.01) {
+                    if (!invertedShrinkActive && basePoly.size >= 3 && area.shrinkEnabled && shrinkProgress > 0.01) {
                         drawPolygon(
                             points = basePoly.map { project(it) },
                             fill = Color.Transparent,
@@ -361,7 +585,7 @@ fun TacticalMapRadar(
                     if (curPoly.size >= 3) {
                         drawPolygon(
                             points = curPoly.map { project(it) },
-                            fill = RadarGreen.copy(alpha = 0.14f),
+                            fill = RadarGreen.copy(alpha = if (invertedShrinkActive) 0.08f else 0.14f),
                             stroke = RadarGreen,
                             strokeWidth = 2.5.dp.toPx(),
                             dashed = false
@@ -375,7 +599,54 @@ fun TacticalMapRadar(
                             cap = StrokeCap.Round
                         )
                     }
-                    if (area.shrinkEnabled && finPoly.size >= 3) {
+                    if (invertedShrinkActive && area.shrinkEnabled && basePoly.size >= 3) {
+                        val inner = GeoMath.invertedInnerCircle(area, smoothShrink, invertedMaxInnerOverrideMeters)
+                        val geomMaxInner = GeoMath.invertedMaxInnerRadiusMeters(area)
+                        val effectiveMaxInner = invertedMaxInnerOverrideMeters?.coerceIn(geomMaxInner * 0.2, geomMaxInner) ?: geomMaxInner
+                        val maxInnerR = (effectiveMaxInner / mpp).toFloat()
+                        val anchorPx = project(inner?.first ?: area.shrinkTarget ?: GeoMath.centroid(basePoly))
+                        drawCircle(
+                            color = SignalAmber.copy(alpha = 0.75f),
+                            radius = maxInnerR,
+                            center = anchorPx,
+                            style = Stroke(width = 1.8.dp.toPx(), pathEffect = dashEffectLong)
+                        )
+                        if (inner != null && inner.second > 0.5) {
+                            val ir = (inner.second / mpp).toFloat()
+                            drawCircle(
+                                color = HunterCoral.copy(alpha = 0.24f),
+                                radius = ir,
+                                center = anchorPx
+                            )
+                            drawCircle(
+                                color = HunterCoral,
+                                radius = ir,
+                                center = anchorPx,
+                                style = Stroke(width = 2.6.dp.toPx())
+                            )
+                            val zLabel = textLayoutCache.getOrPut("zona_prohibida") {
+                                textMeasurer.measure(
+                                    text = "ZONA PROHIBIDA",
+                                    style = TextStyle(
+                                        color = HunterCoral,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.sp
+                                    )
+                                )
+                            }
+                            drawRoundRect(
+                                color = ObsidianBg.copy(alpha = 0.88f),
+                                topLeft = Offset(anchorPx.x - zLabel.size.width / 2f - 6f, anchorPx.y - zLabel.size.height / 2f - 3f),
+                                size = androidx.compose.ui.geometry.Size(zLabel.size.width + 12f, zLabel.size.height + 6f),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f)
+                            )
+                            drawText(
+                                zLabel,
+                                topLeft = Offset(anchorPx.x - zLabel.size.width / 2f, anchorPx.y - zLabel.size.height / 2f)
+                            )
+                        }
+                    } else if (area.shrinkEnabled && finPoly.size >= 3) {
                         drawPolygon(
                             points = finPoly.map { project(it) },
                             fill = Color.Transparent,
@@ -461,8 +732,100 @@ fun TacticalMapRadar(
                 )
             }
 
+            // 4.6 Stealth Circle ("Círculo de Sigilo" - active only in 1-of-3 matches during 1 random radar)
+            if (stealthZoneActive && stealthZoneCenter != null) {
+                val stealthColor = Color(0xFF9C7CFF)
+                val sp = project(stealthZoneCenter)
+                val sr = (stealthZoneRadiusMeters / mpp).toFloat().coerceAtLeast(18.dp.toPx())
+                drawCircle(
+                    color = stealthColor.copy(alpha = 0.16f + 0.10f * pulse),
+                    radius = sr,
+                    center = sp
+                )
+                drawCircle(
+                    color = stealthColor.copy(alpha = 0.55f + 0.35f * pulse),
+                    radius = sr,
+                    center = sp,
+                    style = Stroke(width = 2.6.dp.toPx(), pathEffect = dashEffectShort)
+                )
+                drawCircle(
+                    color = stealthColor.copy(alpha = 0.35f),
+                    radius = sr * 0.72f,
+                    center = sp,
+                    style = Stroke(width = 1.2.dp.toPx(), pathEffect = dashEffectSubtle)
+                )
+                val sLabel = textLayoutCache.getOrPut("stealth_sigilo") {
+                    textMeasurer.measure(
+                        text = "SIGILO",
+                        style = TextStyle(
+                            color = stealthColor,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp
+                        )
+                    )
+                }
+                val sw = sLabel.size.width + 14f
+                val sh = sLabel.size.height + 6f
+                drawRoundRect(
+                    color = ObsidianBg.copy(alpha = 0.92f),
+                    topLeft = Offset(sp.x - sw / 2f, sp.y - sr - sh - 4f),
+                    size = androidx.compose.ui.geometry.Size(sw, sh),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f, 8f)
+                )
+                drawText(
+                    sLabel,
+                    topLeft = Offset(sp.x - sLabel.size.width / 2f, sp.y - sr - sh - 1f)
+                )
+            }
+
+            // 4.7 Map coins (rare golden tactical coins visible to everyone in the room)
+            if (coins.isNotEmpty()) {
+                val coinGold = Color(0xFFFFCA28)
+                val coinRim = Color(0xFFFFF59D)
+                coins.forEach { coin ->
+                    val cp = project(coin.location)
+                    drawCircle(
+                        color = coinGold.copy(alpha = 0.16f + 0.14f * pulse),
+                        radius = 18.dp.toPx() * (0.8f + 0.25f * pulse),
+                        center = cp
+                    )
+                    drawCircle(
+                        color = ObsidianBg,
+                        radius = 10.5.dp.toPx(),
+                        center = cp
+                    )
+                    drawCircle(
+                        color = coinGold,
+                        radius = 8.5.dp.toPx(),
+                        center = cp
+                    )
+                    drawCircle(
+                        color = coinRim,
+                        radius = 6.dp.toPx(),
+                        center = cp,
+                        style = Stroke(width = 1.4.dp.toPx())
+                    )
+                    val cLabel = textLayoutCache.getOrPut("coin_lbl_${coin.value}") {
+                        textMeasurer.measure(
+                            text = if (coin.value > 1) "${coin.value}" else "¢",
+                            style = TextStyle(
+                                color = Color(0xFF2B1E00),
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 9.sp
+                            )
+                        )
+                    }
+                    drawText(
+                        cLabel,
+                        topLeft = Offset(cp.x - cLabel.size.width / 2f, cp.y - cLabel.size.height / 2f)
+                    )
+                }
+            }
+
             // 5. Animated radar sweep during 30s reveal window!
-            if (revealActive) {
+            if (revealActive && !radarBlackoutActive) {
                 val sweepRadius = minOf(w, h) * 0.62f
                 val originPx = project(myLocation ?: area.center)
                 rotate(degrees = sweepAngle, pivot = originPx) {
@@ -532,72 +895,226 @@ fun TacticalMapRadar(
                 }
             }
 
-            // 6. Player markers
-            players.forEach { player ->
-                val isSelf = player.id == myPlayerId
-                val pt = if (isSelf) myLocation ?: player.location else player.location
-                if (pt == null) return@forEach
+            // 6. Player & Multi-Clone GPS markers
+            val viewerIsHunterInLiveMatch = myRole == PlayerRole.HUNTER && !isAdminOrLobby
+            val activeDecoyList = decoyBursts.filter { burst ->
+                (revealActive && burst.armed) || (burst.showNow && burst.activeUntilMs > nowMs)
+            }
 
-                val canSee = isSelf ||
-                    isAdminOrLobby ||
-                    player.role == PlayerRole.HUNTER ||
-                    player.found ||
-                    revealActive ||
-                    myRole == PlayerRole.HIDER
+            // Collect hider-like entries for hunters so real hiders and clones share identical style & scrambled draw order
+            if (viewerIsHunterInLiveMatch) {
+                val nonHiderPlayers = players.filter { it.role != PlayerRole.HIDER || it.id == myPlayerId || it.found }
+                nonHiderPlayers.forEach { player ->
+                    val isSelf = player.id == myPlayerId
+                    val pt = if (isSelf) myLocation ?: player.location else player.location
+                    if (pt == null || player.locationHidden) return@forEach
 
-                if (!canSee || player.locationHidden) return@forEach
+                    val px = project(pt)
+                    val markerColor = when {
+                        player.found -> MutedSlateText
+                        isSelf -> SkyCyan
+                        player.role == PlayerRole.HUNTER -> HunterCoral
+                        else -> RadarGreen
+                    }
+                    val accPx = (player.accuracyMeters / mpp).coerceIn(10f, 38f)
+                    drawCircle(color = markerColor.copy(alpha = 0.14f), radius = accPx, center = px)
+                    drawCircle(color = ObsidianBg, radius = 9.dp.toPx(), center = px)
+                    drawCircle(color = markerColor, radius = 6.5.dp.toPx(), center = px)
 
-                val px = project(pt)
-                val markerColor = when {
-                    player.found -> MutedSlateText
-                    isSelf -> SkyCyan
-                    player.role == PlayerRole.HUNTER -> HunterCoral
-                    else -> RadarGreen
+                    val tagText = if (isSelf) "${player.name} (tú)" else player.name
+                    val measured = textLayoutCache.getOrPut("p_$tagText") {
+                        textMeasurer.measure(
+                            text = tagText,
+                            style = TextStyle(
+                                color = IceText,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp
+                            )
+                        )
+                    }
+                    val tagW = measured.size.width + 12f
+                    val tagH = measured.size.height + 6f
+                    drawRoundRect(
+                        color = SlateSurface.copy(alpha = 0.88f),
+                        topLeft = Offset(px.x - tagW / 2f, px.y - 28.dp.toPx()),
+                        size = androidx.compose.ui.geometry.Size(tagW, tagH),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f, 8f)
+                    )
+                    drawText(
+                        textLayoutResult = measured,
+                        topLeft = Offset(px.x - measured.size.width / 2f, px.y - 28.dp.toPx() + 3f)
+                    )
                 }
 
-                // Accuracy halo
-                val accPx = (player.accuracyMeters / mpp).coerceIn(10f, 38f)
-                drawCircle(
-                    color = markerColor.copy(alpha = if (revealActive && player.role == PlayerRole.HIDER && !player.found) 0.25f * pulse else 0.14f),
-                    radius = accPx,
-                    center = px
-                )
-                if (revealActive && player.role == PlayerRole.HIDER && !player.found) {
+                // Active real hiders (unless shielded by active Stealth Circle) + all active decoy clones
+                val hiderDots = mutableListOf<Triple<GeoPoint, String, Float>>()
+                players.forEach { player ->
+                    if (player.role != PlayerRole.HIDER || player.id == myPlayerId || player.found) return@forEach
+                    val pt = player.location ?: return@forEach
+                    val shieldedByStealth = stealthZoneActive && player.inStealthZone
+                    if (!revealActive || player.locationHidden || shieldedByStealth) return@forEach
+                    hiderDots.add(Triple(pt, player.name, player.accuracyMeters))
+                }
+                activeDecoyList.forEach { burst ->
+                    val burstNowVisible = revealActive || (burst.showNow && burst.activeUntilMs > nowMs)
+                    if (!burstNowVisible) return@forEach
+                    burst.points.forEach { decoyPt ->
+                        hiderDots.add(Triple(decoyPt, burst.ownerName, 10f))
+                    }
+                }
+                // Sort deterministically by rounded coordinate hash so draw order never leaks which dot is real
+                hiderDots.sortBy { (pt, _, _) ->
+                    val a = (pt.lat * 10000.0).roundToInt()
+                    val b = (pt.lng * 10000.0).roundToInt()
+                    (a * 73856093) xor (b * 19349663)
+                }
+                hiderDots.forEach { (pt, name, accuracyMeters) ->
+                    val px = project(pt)
+                    val accPx = (accuracyMeters / mpp).coerceIn(10f, 38f)
+                    drawCircle(
+                        color = RadarGreen.copy(alpha = 0.25f * pulse),
+                        radius = accPx,
+                        center = px
+                    )
                     drawCircle(
                         color = HunterCoral.copy(alpha = pulse),
                         radius = 16.dp.toPx() * (0.7f + 0.5f * pulse),
                         center = px,
                         style = Stroke(width = 2.dp.toPx())
                     )
-                }
-                drawCircle(color = ObsidianBg, radius = 9.dp.toPx(), center = px)
-                drawCircle(color = markerColor, radius = 6.5.dp.toPx(), center = px)
+                    drawCircle(color = ObsidianBg, radius = 9.dp.toPx(), center = px)
+                    drawCircle(color = RadarGreen, radius = 6.5.dp.toPx(), center = px)
 
-                // Player name tag (cached layout for smooth 60fps)
-                val tagText = if (isSelf) "${player.name} (tú)" else player.name
-                val measured = textLayoutCache.getOrPut("p_$tagText") {
-                    textMeasurer.measure(
-                        text = tagText,
-                        style = TextStyle(
-                            color = IceText,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 10.sp
+                    val measured = textLayoutCache.getOrPut("p_$name") {
+                        textMeasurer.measure(
+                            text = name,
+                            style = TextStyle(
+                                color = IceText,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp
+                            )
                         )
+                    }
+                    val tagW = measured.size.width + 12f
+                    val tagH = measured.size.height + 6f
+                    drawRoundRect(
+                        color = SlateSurface.copy(alpha = 0.88f),
+                        topLeft = Offset(px.x - tagW / 2f, px.y - 28.dp.toPx()),
+                        size = androidx.compose.ui.geometry.Size(tagW, tagH),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f, 8f)
+                    )
+                    drawText(
+                        textLayoutResult = measured,
+                        topLeft = Offset(px.x - measured.size.width / 2f, px.y - 28.dp.toPx() + 3f)
                     )
                 }
-                val tagW = measured.size.width + 12f
-                val tagH = measured.size.height + 6f
-                drawRoundRect(
-                    color = SlateSurface.copy(alpha = 0.88f),
-                    topLeft = Offset(px.x - tagW / 2f, px.y - 28.dp.toPx()),
-                    size = androidx.compose.ui.geometry.Size(tagW, tagH),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f, 8f)
-                )
-                drawText(
-                    textLayoutResult = measured,
-                    topLeft = Offset(px.x - measured.size.width / 2f, px.y - 28.dp.toPx() + 3f)
-                )
+            } else {
+                // Hiders / lobby / finished view: show decoys distinctly as dashed translucent clone markers
+                decoyBursts.forEach { burst ->
+                    val showForAlly = burst.armed || (burst.showNow && burst.activeUntilMs > nowMs)
+                    if (!showForAlly) return@forEach
+                    burst.points.forEach { decoyPt ->
+                        val px = project(decoyPt)
+                        drawCircle(
+                            color = RadarGreen.copy(alpha = 0.14f),
+                            radius = 12.dp.toPx(),
+                            center = px
+                        )
+                        drawCircle(
+                            color = RadarGreen.copy(alpha = 0.72f),
+                            radius = 9.dp.toPx(),
+                            center = px,
+                            style = Stroke(width = 1.6.dp.toPx(), pathEffect = dashEffectSubtle)
+                        )
+                        drawCircle(color = RadarGreen.copy(alpha = 0.48f), radius = 4.dp.toPx(), center = px)
+                        val cloneLabel = textLayoutCache.getOrPut("clone_tag") {
+                            textMeasurer.measure(
+                                text = "Clon",
+                                style = TextStyle(
+                                    color = RadarGreen.copy(alpha = 0.9f),
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 8.sp
+                                )
+                            )
+                        }
+                        drawText(
+                            cloneLabel,
+                            topLeft = Offset(px.x - cloneLabel.size.width / 2f, px.y - 21.dp.toPx())
+                        )
+                    }
+                }
+
+                players.forEach { player ->
+                    val isSelf = player.id == myPlayerId
+                    val pt = if (isSelf) myLocation ?: player.location else player.location
+                    if (pt == null) return@forEach
+
+                    val canSee = isSelf ||
+                        isAdminOrLobby ||
+                        player.role == PlayerRole.HUNTER ||
+                        player.found ||
+                        revealActive ||
+                        myRole == PlayerRole.HIDER
+
+                    if (!canSee || player.locationHidden) return@forEach
+
+                    val px = project(pt)
+                    val markerColor = when {
+                        player.found -> MutedSlateText
+                        isSelf -> SkyCyan
+                        player.role == PlayerRole.HUNTER -> HunterCoral
+                        else -> RadarGreen
+                    }
+
+                    // Accuracy halo
+                    val accPx = (player.accuracyMeters / mpp).coerceIn(10f, 38f)
+                    drawCircle(
+                        color = markerColor.copy(alpha = if (revealActive && player.role == PlayerRole.HIDER && !player.found) 0.25f * pulse else 0.14f),
+                        radius = accPx,
+                        center = px
+                    )
+                    if (revealActive && player.role == PlayerRole.HIDER && !player.found) {
+                        val ringColor = if (stealthZoneActive && player.inStealthZone) Color(0xFF9C7CFF) else HunterCoral
+                        drawCircle(
+                            color = ringColor.copy(alpha = pulse),
+                            radius = 16.dp.toPx() * (0.7f + 0.5f * pulse),
+                            center = px,
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                    }
+                    drawCircle(color = ObsidianBg, radius = 9.dp.toPx(), center = px)
+                    drawCircle(color = markerColor, radius = 6.5.dp.toPx(), center = px)
+
+                    // Player name tag (cached layout for smooth 60fps)
+                    val tagText = if (isSelf) "${player.name} (tú)" else player.name
+                    val themeKey = if (palette.isDark) "d" else "l"
+                    val measured = textLayoutCache.getOrPut("p_${themeKey}_$tagText") {
+                        textMeasurer.measure(
+                            text = tagText,
+                            style = TextStyle(
+                                color = palette.text,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp
+                            )
+                        )
+                    }
+                    val tagW = measured.size.width + 12f
+                    val tagH = measured.size.height + 6f
+                    drawRoundRect(
+                        color = palette.surface.copy(alpha = 0.92f),
+                        topLeft = Offset(px.x - tagW / 2f, px.y - 28.dp.toPx()),
+                        size = androidx.compose.ui.geometry.Size(tagW, tagH),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f, 8f)
+                    )
+                    drawText(
+                        textLayoutResult = measured,
+                        topLeft = Offset(px.x - measured.size.width / 2f, px.y - 28.dp.toPx() + 3f)
+                    )
+                }
             }
 
             // 7. Scale bar bottom-left
@@ -610,15 +1127,17 @@ fun TacticalMapRadar(
             }
             val barPx = scaleMeters / mpp
             val bx = 18.dp.toPx()
-            val by = h - 18.dp.toPx()
-            drawLine(IceText.copy(alpha = 0.75f), Offset(bx, by), Offset(bx + barPx, by), strokeWidth = 2.dp.toPx())
-            drawLine(IceText.copy(alpha = 0.75f), Offset(bx, by - 5.dp.toPx()), Offset(bx, by), strokeWidth = 2.dp.toPx())
-            drawLine(IceText.copy(alpha = 0.75f), Offset(bx + barPx, by - 5.dp.toPx()), Offset(bx + barPx, by), strokeWidth = 2.dp.toPx())
+            val by = (h - 18.dp.toPx() - bottomOverlayPadding.toPx()).coerceAtLeast(36.dp.toPx())
+            val scaleColor = if (palette.isDark) IceText.copy(alpha = 0.78f) else palette.text.copy(alpha = 0.85f)
+            drawLine(scaleColor, Offset(bx, by), Offset(bx + barPx, by), strokeWidth = 2.dp.toPx())
+            drawLine(scaleColor, Offset(bx, by - 5.dp.toPx()), Offset(bx, by), strokeWidth = 2.dp.toPx())
+            drawLine(scaleColor, Offset(bx + barPx, by - 5.dp.toPx()), Offset(bx + barPx, by), strokeWidth = 2.dp.toPx())
             val scaleText = GeoMath.formatDistance(scaleMeters.toDouble())
-            val scaleLabel = textLayoutCache.getOrPut("s_$scaleText") {
+            val sKey = if (palette.isDark) "sd_$scaleText" else "sl_$scaleText"
+            val scaleLabel = textLayoutCache.getOrPut(sKey) {
                 textMeasurer.measure(
                     text = scaleText,
-                    style = TextStyle(color = IceText.copy(alpha = 0.85f), fontFamily = JetBrainsMonoFamily, fontSize = 10.sp)
+                    style = TextStyle(color = scaleColor, fontFamily = JetBrainsMonoFamily, fontSize = 10.sp)
                 )
             }
             drawText(scaleLabel, topLeft = Offset(bx, by - 19.dp.toPx()))
@@ -629,52 +1148,64 @@ fun TacticalMapRadar(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(12.dp),
+                    .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp + bottomOverlayPadding),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = SlateSurface.copy(alpha = 0.92f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, SlateOutline),
-                    tonalElevation = 4.dp
+                    color = palette.surface.copy(alpha = 0.94f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.outline),
+                    shadowElevation = 4.dp
                 ) {
-                    IconButton(onClick = { zoom = (zoom + 1).coerceAtMost(19) }) {
-                        Icon(Icons.Filled.Add, contentDescription = "Acercar mapa", tint = IceText)
+                    IconButton(onClick = { animateZoomTo(floor(zoomLevel) + 1f) }) {
+                        Icon(
+                            Icons.Filled.Add,
+                            contentDescription = "Acercar mapa",
+                            tint = if (zoomLevel < MAX_MAP_ZOOM - 0.01f) palette.text else palette.textMuted
+                        )
                     }
                 }
                 Surface(
                     shape = CircleShape,
-                    color = SlateSurface.copy(alpha = 0.92f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, SlateOutline),
-                    tonalElevation = 4.dp
+                    color = palette.surface.copy(alpha = 0.94f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.outline),
+                    shadowElevation = 4.dp
                 ) {
-                    IconButton(onClick = { zoom = (zoom - 1).coerceAtLeast(12) }) {
-                        Icon(Icons.Filled.Remove, contentDescription = "Alejar mapa", tint = IceText)
+                    IconButton(onClick = { animateZoomTo(ceil(zoomLevel) - 1f) }) {
+                        Icon(
+                            Icons.Filled.Remove,
+                            contentDescription = "Alejar mapa",
+                            tint = if (zoomLevel > MIN_MAP_ZOOM + 0.01f) palette.text else palette.textMuted
+                        )
                     }
                 }
                 Surface(
                     shape = CircleShape,
-                    color = SlateSurface.copy(alpha = 0.92f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, RadarGreen.copy(alpha = 0.55f)),
-                    tonalElevation = 4.dp
+                    color = palette.surface.copy(alpha = 0.94f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.green.copy(alpha = 0.55f)),
+                    shadowElevation = 4.dp
                 ) {
-                    IconButton(onClick = { viewCenter = myLocation ?: area.center }) {
-                        Icon(Icons.Filled.MyLocation, contentDescription = "Centrar en GPS", tint = RadarGreen)
+                    IconButton(onClick = {
+                        zoomAnimJob?.cancel()
+                        viewCenter = myLocation ?: area.center
+                    }) {
+                        Icon(Icons.Filled.MyLocation, contentDescription = "Centrar en GPS", tint = palette.green)
                     }
                 }
             }
         }
 
-        // Attribution badge for relief map tiles
+        // Attribution badge placed cleanly above bottom-left scale bar (never collides with right power-up rail)
         val activeSource = remember(loadedTiles.size) {
             loadedTiles.values.firstOrNull()?.source
         }
         Surface(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(8.dp),
+                .align(Alignment.BottomStart)
+                .padding(start = 14.dp, bottom = 44.dp + bottomOverlayPadding),
             shape = RoundedCornerShape(8.dp),
-            color = ObsidianBg.copy(alpha = 0.78f)
+            color = palette.surface.copy(alpha = 0.84f),
+            border = androidx.compose.foundation.BorderStroke(0.5.dp, palette.outline.copy(alpha = 0.6f))
         ) {
             Text(
                 text = when (activeSource) {
@@ -683,15 +1214,20 @@ fun TacticalMapRadar(
                     else -> "Relieve offline"
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = MutedSlateText,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                color = palette.textMuted,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
             )
         }
     }
 }
 
-private fun DrawScope.drawTacticalGrid(w: Float, h: Float, hasTiles: Boolean) {
-    val gridColor = SlateOutline.copy(alpha = if (hasTiles) 0.16f else 0.42f)
+private fun DrawScope.drawTacticalGrid(
+    w: Float,
+    h: Float,
+    hasTiles: Boolean,
+    palette: HideLocatePalette
+) {
+    val gridColor = palette.outline.copy(alpha = if (hasTiles) 0.14f else 0.42f)
     val step = 48.dp.toPx()
     var x = step
     while (x < w) {
@@ -707,7 +1243,11 @@ private fun DrawScope.drawTacticalGrid(w: Float, h: Float, hasTiles: Boolean) {
     val cy = h / 2f
     if (!hasTiles) {
         // Subtle offline topographic contour curves
-        val contourColor = Color(0xFF21403B).copy(alpha = 0.55f)
+        val contourColor = if (palette.isDark) {
+            Color(0xFF21403B).copy(alpha = 0.55f)
+        } else {
+            Color(0xFF9FB8AD).copy(alpha = 0.45f)
+        }
         for (i in 1..4) {
             drawOval(
                 color = contourColor,
@@ -720,7 +1260,7 @@ private fun DrawScope.drawTacticalGrid(w: Float, h: Float, hasTiles: Boolean) {
     val maxR = minOf(w, h) * 0.48f
     for (f in listOf(0.35f, 0.7f, 1f)) {
         drawCircle(
-            color = RadarGreen.copy(alpha = if (hasTiles) 0.08f else 0.14f),
+            color = palette.green.copy(alpha = if (hasTiles) 0.08f else 0.16f),
             radius = maxR * f,
             center = Offset(cx, cy),
             style = Stroke(width = 1.dp.toPx())

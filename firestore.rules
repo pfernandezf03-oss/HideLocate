@@ -55,6 +55,11 @@ service cloud.firestore {
       return get(playerPath(roomCode, request.auth.uid)).data.role;
     }
 
+    function isOwnCompanion(playerUid) {
+      return playerUid == request.auth.uid
+        || playerUid.matches('^' + request.auth.uid + '_c[1-9][0-9]*$');
+    }
+
     function isValidUser(data) {
       return data.keys().hasAll(['displayName', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['displayName', 'createdAt', 'updatedAt'])
@@ -65,19 +70,23 @@ service cloud.firestore {
     }
 
     function isValidRoom(data) {
-      return data.keys().hasAll([
-          'hostUid', 'memberUids', 'phase', 'area', 'rules',
-          'phaseStartMs', 'pausedAtElapsedMs', 'phaseRemainingSeconds',
-          'seekingElapsedSeconds', 'revealActive', 'revealRemainingSeconds',
-          'nextRevealInSeconds', 'shrinkProgress', 'paused', 'winner',
-          'lastAlarmId', 'lastAlarmBy', 'lastAlarmAtMs', 'createdAt', 'updatedAt'
-        ])
+      return data.size() == 45
         && data.keys().hasOnly([
           'hostUid', 'memberUids', 'phase', 'area', 'rules',
           'phaseStartMs', 'pausedAtElapsedMs', 'phaseRemainingSeconds',
           'seekingElapsedSeconds', 'revealActive', 'revealRemainingSeconds',
           'nextRevealInSeconds', 'shrinkProgress', 'paused', 'winner',
-          'lastAlarmId', 'lastAlarmBy', 'lastAlarmAtMs', 'createdAt', 'updatedAt'
+          'lastAlarmId', 'lastAlarmBy', 'lastAlarmAtMs',
+          'lastCompassId', 'lastCompassBy', 'lastCompassUid',
+          'lastCompassLat', 'lastCompassLng', 'lastCompassExpiresAtMs',
+          'stealthZonePresent', 'stealthZoneLat', 'stealthZoneLng',
+          'stealthZoneRadiusMeters', 'stealthZoneRevealCycle', 'stealthZoneActive',
+          'lastMultiCloneId', 'lastMultiCloneAtMs',
+          'invertedShrinkActive', 'flashShrinkEnabled', 'flashShrinkTriggerAtSec',
+          'flashShrinkBonusProgress', 'lastFlashShrinkId', 'lastFlashShrinkBy',
+          'radarBlackoutUntilMs', 'shadowZoneUntilMs',
+          'lastShopEventId', 'lastShopEventBy', 'lastShopEventLabel',
+          'createdAt', 'updatedAt'
         ])
         && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
         && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 40
@@ -97,19 +106,42 @@ service cloud.firestore {
         && data.lastAlarmId is int && data.lastAlarmId >= 0
         && data.lastAlarmBy is string && data.lastAlarmBy.size() <= 40
         && data.lastAlarmAtMs is int && data.lastAlarmAtMs >= 0
+        && data.lastCompassId is int && data.lastCompassId >= 0
+        && data.lastCompassBy is string && data.lastCompassBy.size() <= 40
+        && data.lastCompassUid is string && data.lastCompassUid.size() <= 128
+        && data.lastCompassLat is number && data.lastCompassLat >= -90 && data.lastCompassLat <= 90
+        && data.lastCompassLng is number && data.lastCompassLng >= -180 && data.lastCompassLng <= 180
+        && data.lastCompassExpiresAtMs is int && data.lastCompassExpiresAtMs >= 0
+        && data.stealthZonePresent is bool
+        && data.stealthZoneLat is number && data.stealthZoneLat >= -90 && data.stealthZoneLat <= 90
+        && data.stealthZoneLng is number && data.stealthZoneLng >= -180 && data.stealthZoneLng <= 180
+        && data.stealthZoneRadiusMeters is number && data.stealthZoneRadiusMeters >= 10 && data.stealthZoneRadiusMeters <= 200
+        && data.stealthZoneRevealCycle is int && data.stealthZoneRevealCycle >= -1 && data.stealthZoneRevealCycle <= 1000
+        && data.stealthZoneActive is bool
+        && data.lastMultiCloneId is int && data.lastMultiCloneId >= 0
+        && data.lastMultiCloneAtMs is int && data.lastMultiCloneAtMs >= 0
+        && data.invertedShrinkActive is bool
+        && data.flashShrinkEnabled is bool
+        && data.flashShrinkTriggerAtSec is int && data.flashShrinkTriggerAtSec >= -1 && data.flashShrinkTriggerAtSec <= 18000
+        && data.flashShrinkBonusProgress is number && data.flashShrinkBonusProgress >= 0 && data.flashShrinkBonusProgress <= 1
+        && data.lastFlashShrinkId is int && data.lastFlashShrinkId >= 0
+        && data.lastFlashShrinkBy is string && data.lastFlashShrinkBy.size() <= 40
+        && data.radarBlackoutUntilMs is int && data.radarBlackoutUntilMs >= 0
+        && data.shadowZoneUntilMs is int && data.shadowZoneUntilMs >= 0
+        && data.lastShopEventId is int && data.lastShopEventId >= 0
+        && data.lastShopEventBy is string && data.lastShopEventBy.size() <= 40
+        && data.lastShopEventLabel is string && data.lastShopEventLabel.size() <= 48
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidPlayer(data) {
-      return data.keys().hasAll([
-          'userId', 'name', 'role', 'host', 'found', 'outOfZone',
-          'powerUpUsesLeft', 'separatedFromHunters', 'maxHunterDistanceMeters',
-          'createdAt', 'updatedAt'
-        ])
+      return data.size() == 16
         && data.keys().hasOnly([
           'userId', 'name', 'role', 'host', 'found', 'outOfZone',
-          'powerUpUsesLeft', 'separatedFromHunters', 'maxHunterDistanceMeters',
+          'powerUpUsesLeft', 'compassUsesLeft', 'multiCloneUsesLeft',
+          'multiCloneArmed', 'inStealthZone', 'coins',
+          'separatedFromHunters', 'maxHunterDistanceMeters',
           'createdAt', 'updatedAt'
         ])
         && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
@@ -119,6 +151,11 @@ service cloud.firestore {
         && data.found is bool
         && data.outOfZone is bool
         && data.powerUpUsesLeft is int && data.powerUpUsesLeft >= 0 && data.powerUpUsesLeft <= 15
+        && data.compassUsesLeft is int && data.compassUsesLeft >= 0 && data.compassUsesLeft <= 15
+        && data.multiCloneUsesLeft is int && data.multiCloneUsesLeft >= 0 && data.multiCloneUsesLeft <= 5
+        && data.multiCloneArmed is bool
+        && data.inStealthZone is bool
+        && data.coins is int && data.coins >= 0 && data.coins <= 99
         && data.separatedFromHunters is bool
         && data.maxHunterDistanceMeters is number && data.maxHunterDistanceMeters >= 0 && data.maxHunterDistanceMeters <= 100000
         && data.createdAt is timestamp
@@ -126,15 +163,48 @@ service cloud.firestore {
     }
 
     function isValidPosition(data) {
-      return data.keys().hasAll(['userId', 'role', 'found', 'lat', 'lng', 'accuracyMeters', 'updatedAt'])
-        && data.keys().hasOnly(['userId', 'role', 'found', 'lat', 'lng', 'accuracyMeters', 'updatedAt'])
+      return data.keys().hasAll(['userId', 'role', 'found', 'inStealthZone', 'lat', 'lng', 'accuracyMeters', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'role', 'found', 'inStealthZone', 'lat', 'lng', 'accuracyMeters', 'updatedAt'])
         && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
         && data.role in ['HIDER', 'HUNTER']
         && data.found is bool
+        && data.inStealthZone is bool
         && data.lat is number && data.lat >= -90 && data.lat <= 90
         && data.lng is number && data.lng >= -180 && data.lng <= 180
         && data.accuracyMeters is number && data.accuracyMeters >= 0 && data.accuracyMeters <= 5000
         && data.updatedAt is timestamp;
+    }
+
+    function isValidCompassReply(data) {
+      return data.keys().hasAll(['requestId', 'hiderUid', 'bearingDeg', 'distanceMeters', 'createdAt'])
+        && data.keys().hasOnly(['requestId', 'hiderUid', 'bearingDeg', 'distanceMeters', 'createdAt'])
+        && data.requestId is int && data.requestId > 0
+        && data.hiderUid is string && data.hiderUid.size() >= 1 && data.hiderUid.size() <= 128
+        && data.bearingDeg is number && data.bearingDeg >= 0 && data.bearingDeg <= 360
+        && data.distanceMeters is number && data.distanceMeters >= 0 && data.distanceMeters <= 200000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDecoyBurst(data) {
+      return data.keys().hasAll(['ownerUid', 'ownerName', 'armed', 'showNow', 'activeUntilMs', 'points', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'ownerName', 'armed', 'showNow', 'activeUntilMs', 'points', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 32
+        && data.armed is bool
+        && data.showNow is bool
+        && data.activeUntilMs is int && data.activeUntilMs >= 0
+        && data.points is list && data.points.size() >= 1 && data.points.size() <= 10
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCoin(data) {
+      return data.size() == 5
+        && data.keys().hasOnly(['lat', 'lng', 'value', 'spawnedAtMs', 'createdAt'])
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.value is int && data.value >= 1 && data.value <= 5
+        && data.spawnedAtMs is int && data.spawnedAtMs >= 0
+        && data.createdAt is timestamp;
     }
 
     function isValidMessage(data) {
@@ -168,6 +238,18 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidWalkieLock(data) {
+      return data.keys().hasAll(['channel', 'speakerUid', 'speakerName', 'speakerRole', 'updatedAt'])
+        && data.keys().hasOnly(['channel', 'team', 'speakerUid', 'speakerName', 'speakerRole', 'updatedAt'])
+        && data.channel in ['GENERAL', 'TEAM']
+        && ((data.channel == 'GENERAL' && !('team' in data))
+            || (data.channel == 'TEAM' && 'team' in data && data.team in ['HIDER', 'HUNTER']))
+        && data.speakerUid is string && data.speakerUid.size() <= 128
+        && data.speakerName is string && data.speakerName.size() <= 32
+        && data.speakerRole in ['HIDER', 'HUNTER']
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isSignedIn() && request.auth.uid == userId;
       allow list: if false;
@@ -183,6 +265,86 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt <= request.time;
       allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isHostRoomUpdate(roomCode) {
+      return existing().hostUid == request.auth.uid && isValidRoom(incoming());
+    }
+
+    function isLobbyJoinOrLeave(changed) {
+      let ex = existing();
+      let inc = incoming();
+      let uid = request.auth.uid;
+      return changed.hasOnly(['memberUids', 'updatedAt'])
+        && inc.memberUids is list
+        && (
+          (ex.phase == 'LOBBY'
+            && !(uid in ex.memberUids)
+            && inc.memberUids.size() == ex.memberUids.size() + 1
+            && inc.memberUids.size() <= 40
+            && inc.memberUids.hasAll(ex.memberUids)
+            && uid in inc.memberUids)
+          || (uid in ex.memberUids
+            && uid != ex.hostUid
+            && inc.memberUids.size() == ex.memberUids.size() - 1
+            && ex.memberUids.hasAll(inc.memberUids)
+            && !(uid in inc.memberUids))
+        );
+    }
+
+    function isSeekingMemberRoomUpdate(roomCode, changed) {
+      let ex = existing();
+      let inc = incoming();
+      let uid = request.auth.uid;
+      let sz = changed.size();
+      return (uid in ex.memberUids)
+        && ex.phase == 'SEEKING'
+        && (
+          // 3c. Hider announces GPS multi-clone activation (3 keys)
+          (sz == 3
+            && ex.rules.multiCloneEnabled == true
+            && changed.hasOnly(['lastMultiCloneId', 'lastMultiCloneAtMs', 'updatedAt'])
+            && inc.lastMultiCloneId is int && inc.lastMultiCloneId > ex.lastMultiCloneId
+            && inc.lastMultiCloneAtMs is int && inc.lastMultiCloneAtMs >= 0
+            && myRole(roomCode) == 'HIDER')
+          // 3. Any room member may trigger sound alarm power-up (4 keys)
+          || (sz == 4
+            && ex.rules.soundPowerUpEnabled == true
+            && changed.hasOnly(['lastAlarmId', 'lastAlarmBy', 'lastAlarmAtMs', 'updatedAt'])
+            && inc.lastAlarmId is int && inc.lastAlarmId > ex.lastAlarmId
+            && inc.lastAlarmBy is string && inc.lastAlarmBy.size() <= 40
+            && inc.lastAlarmAtMs is int && inc.lastAlarmAtMs >= 0)
+          // 3b. Hunter triggers proximity compass before 2/3 of match (7 keys)
+          || (sz == 7
+            && ex.rules.compassPowerUpEnabled == true
+            && ex.seekingElapsedSeconds * 3 < ex.rules.matchDurationSeconds * 2
+            && changed.hasOnly([
+              'lastCompassId', 'lastCompassBy', 'lastCompassUid',
+              'lastCompassLat', 'lastCompassLng', 'lastCompassExpiresAtMs', 'updatedAt'
+            ])
+            && inc.lastCompassId is int && inc.lastCompassId > ex.lastCompassId
+            && inc.lastCompassBy is string && inc.lastCompassBy.size() <= 40
+            && inc.lastCompassUid == uid
+            && inc.lastCompassLat is number && inc.lastCompassLat >= -90 && inc.lastCompassLat <= 90
+            && inc.lastCompassLng is number && inc.lastCompassLng >= -180 && inc.lastCompassLng <= 180
+            && inc.lastCompassExpiresAtMs is int && inc.lastCompassExpiresAtMs >= 0
+            && myRole(roomCode) == 'HUNTER')
+          // 3d. Room member invokes a tactical shop event (4..16 keys)
+          || (ex.rules.coinsShopEnabled == true
+            && inc.lastShopEventId is int && inc.lastShopEventId > ex.lastShopEventId
+            && inc.lastShopEventBy is string && inc.lastShopEventBy.size() <= 40
+            && inc.lastShopEventLabel is string && inc.lastShopEventLabel.size() <= 48
+            && inc.flashShrinkBonusProgress is number
+            && inc.flashShrinkBonusProgress >= ex.flashShrinkBonusProgress
+            && inc.flashShrinkBonusProgress <= 1
+            && changed.hasOnly([
+              'flashShrinkBonusProgress', 'lastFlashShrinkId', 'lastFlashShrinkBy',
+              'radarBlackoutUntilMs', 'revealActive', 'revealRemainingSeconds',
+              'shadowZoneUntilMs', 'stealthZonePresent', 'stealthZoneLat', 'stealthZoneLng',
+              'stealthZoneRadiusMeters', 'stealthZoneActive',
+              'lastShopEventId', 'lastShopEventBy', 'lastShopEventLabel', 'updatedAt'
+            ]))
+        );
     }
 
     match /rooms/{roomCode} {
@@ -201,33 +363,14 @@ service cloud.firestore {
 
       allow update: if isSignedIn()
         && isValidRoomCode(roomCode)
-        && isValidRoom(incoming())
         && incoming().hostUid == existing().hostUid
         && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt is timestamp
         && incoming().updatedAt <= request.time
         && (
-          // 1. Host drives match state, rules, timer, roster removals
-          existing().hostUid == request.auth.uid
-          // 2. Join room (strictly locked to LOBBY phase!)
-          || (existing().phase == 'LOBBY'
-              && !(request.auth.uid in existing().memberUids)
-              && affectedKeys().hasOnly(['memberUids', 'updatedAt'])
-              && incoming().memberUids.hasAll(existing().memberUids)
-              && incoming().memberUids.size() == existing().memberUids.size() + 1
-              && request.auth.uid in incoming().memberUids)
-          // 3. Any room member may trigger sound alarm power-up during SEEKING
-          || (request.auth.uid in existing().memberUids
-              && existing().phase == 'SEEKING'
-              && existing().rules.soundPowerUpEnabled == true
-              && affectedKeys().hasOnly(['lastAlarmId', 'lastAlarmBy', 'lastAlarmAtMs', 'updatedAt'])
-              && incoming().lastAlarmId > existing().lastAlarmId)
-          // 4. Non-host member leaving room voluntarily
-          || (request.auth.uid in existing().memberUids
-              && request.auth.uid != existing().hostUid
-              && affectedKeys().hasOnly(['memberUids', 'updatedAt'])
-              && existing().memberUids.hasAll(incoming().memberUids)
-              && incoming().memberUids.size() == existing().memberUids.size() - 1
-              && !(request.auth.uid in incoming().memberUids))
+          isHostRoomUpdate(roomCode)
+          || isLobbyJoinOrLeave(affectedKeys())
+          || isSeekingMemberRoomUpdate(roomCode, affectedKeys())
         );
 
       allow delete: if isSignedIn() && existing().hostUid == request.auth.uid;
@@ -242,9 +385,9 @@ service cloud.firestore {
           && incoming().createdAt <= request.time
           && incoming().updatedAt <= request.time
           && (
-            (playerUid == request.auth.uid
+            (isOwnCompanion(playerUid)
               && roomData(roomCode).phase == 'LOBBY'
-              && incoming().host == (roomData(roomCode).hostUid == request.auth.uid)
+              && incoming().host == (playerUid == request.auth.uid && roomData(roomCode).hostUid == request.auth.uid)
               && incoming().found == false)
             || isRoomHost(roomCode)
           );
@@ -257,26 +400,31 @@ service cloud.firestore {
           && incoming().updatedAt <= request.time
           && (
             isRoomHost(roomCode)
-            || (playerUid == request.auth.uid
+            || (isOwnCompanion(playerUid)
                 && (
-                  // Self updating name/role while in LOBBY
+                  // Self or local companion updating name/role while in LOBBY
                   (roomData(roomCode).phase == 'LOBBY'
                     && affectedKeys().hasOnly(['name', 'role', 'updatedAt']))
-                  // Self marking found, outOfZone, powerUpUsesLeft, separation during match
-                  || affectedKeys().hasOnly(['found', 'outOfZone', 'powerUpUsesLeft', 'separatedFromHunters', 'maxHunterDistanceMeters', 'updatedAt'])
+                  // Self or local companion marking found, outOfZone, power-up uses, stealth, coins, separation during match
+                  || affectedKeys().hasOnly([
+                    'found', 'outOfZone', 'powerUpUsesLeft', 'compassUsesLeft',
+                    'multiCloneUsesLeft', 'multiCloneArmed', 'inStealthZone', 'coins',
+                    'separatedFromHunters', 'maxHunterDistanceMeters', 'updatedAt'
+                  ])
                 ))
           );
 
         allow delete: if isRoomMember(roomCode)
-          && (isRoomHost(roomCode) || playerUid == request.auth.uid);
+          && (isRoomHost(roomCode) || isOwnCompanion(playerUid));
       }
 
       match /positions/{playerUid} {
         allow get, list: if isRoomMember(roomCode)
           && (
-            request.auth.uid == playerUid
+            isOwnCompanion(playerUid)
             || roomData(roomCode).phase in ['LOBBY', 'FINISHED']
-            || roomData(roomCode).revealActive == true
+            || (roomData(roomCode).revealActive == true
+                && !(roomData(roomCode).stealthZoneActive == true && resource.data.inStealthZone == true))
             || resource.data.role == 'HUNTER'
             || resource.data.found == true
             || (exists(playerPath(roomCode, request.auth.uid))
@@ -289,12 +437,12 @@ service cloud.firestore {
           && incoming().userId == playerUid
           && incoming().updatedAt <= request.time
           && (
-            playerUid == request.auth.uid
+            isOwnCompanion(playerUid)
             || isRoomHost(roomCode)
           );
 
         allow delete: if isRoomMember(roomCode)
-          && (isRoomHost(roomCode) || playerUid == request.auth.uid);
+          && (isRoomHost(roomCode) || isOwnCompanion(playerUid));
       }
 
       match /messages/{messageId} {
@@ -337,6 +485,110 @@ service cloud.firestore {
 
         allow update: if false;
         allow delete: if isRoomHost(roomCode) || (isRoomMember(roomCode) && existing().senderUid == request.auth.uid);
+      }
+
+      match /walkieState/{lockId} {
+        allow get: if isRoomMember(roomCode)
+          && (
+            lockId == 'GENERAL'
+            || (exists(playerPath(roomCode, request.auth.uid))
+                && lockId == 'TEAM_' + myRole(roomCode))
+          );
+
+        allow list: if isRoomMember(roomCode)
+          && (
+            resource.data.channel == 'GENERAL'
+            || (exists(playerPath(roomCode, request.auth.uid))
+                && resource.data.team == myRole(roomCode))
+          );
+
+        allow create: if isRoomMember(roomCode)
+          && isValidWalkieLock(incoming())
+          && exists(playerPath(roomCode, request.auth.uid))
+          && incoming().speakerUid == request.auth.uid
+          && incoming().speakerRole == myRole(roomCode)
+          && (
+            (lockId == 'GENERAL' && incoming().channel == 'GENERAL')
+            || (lockId == 'TEAM_' + myRole(roomCode) && incoming().channel == 'TEAM' && incoming().team == myRole(roomCode))
+          )
+          && incoming().updatedAt <= request.time;
+
+        allow update: if isRoomMember(roomCode)
+          && isValidWalkieLock(incoming())
+          && exists(playerPath(roomCode, request.auth.uid))
+          && incoming().channel == existing().channel
+          && (
+            (lockId == 'GENERAL' && incoming().channel == 'GENERAL')
+            || (lockId == 'TEAM_' + myRole(roomCode) && incoming().channel == 'TEAM' && incoming().team == myRole(roomCode))
+          )
+          && incoming().updatedAt <= request.time
+          && (
+            // Release own lock
+            (existing().speakerUid == request.auth.uid && incoming().speakerUid == '')
+            // Renew own lock
+            || (existing().speakerUid == request.auth.uid && incoming().speakerUid == request.auth.uid && incoming().speakerRole == myRole(roomCode))
+            // Acquire free or expired (>12s old server time) lock
+            || ((existing().speakerUid == '' || existing().updatedAt + duration.value(12, 's') < request.time)
+                && incoming().speakerUid == request.auth.uid
+                && incoming().speakerRole == myRole(roomCode))
+          );
+
+        allow delete: if isRoomHost(roomCode);
+      }
+
+      match /compassReplies/{replyId} {
+        allow get, list: if isRoomMember(roomCode)
+          && (
+            resource.data.hiderUid == request.auth.uid
+            || (exists(playerPath(roomCode, request.auth.uid)) && myRole(roomCode) == 'HUNTER')
+          );
+
+        allow create, update: if isRoomMember(roomCode)
+          && isValidId(replyId)
+          && isValidCompassReply(incoming())
+          && incoming().hiderUid == request.auth.uid
+          && exists(playerPath(roomCode, request.auth.uid))
+          && myRole(roomCode) == 'HIDER'
+          && incoming().createdAt <= request.time;
+
+        allow delete: if isRoomHost(roomCode)
+          || (isRoomMember(roomCode) && existing().hiderUid == request.auth.uid);
+      }
+
+      match /decoyBursts/{ownerUid} {
+        allow get, list: if isRoomMember(roomCode)
+          && (
+            request.auth.uid == ownerUid
+            || (roomData(roomCode).revealActive == true && resource.data.armed == true)
+            || resource.data.showNow == true
+            || (exists(playerPath(roomCode, request.auth.uid)) && myRole(roomCode) == 'HIDER')
+          );
+
+        allow create, update: if isRoomMember(roomCode)
+          && isValidId(ownerUid)
+          && isValidDecoyBurst(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && ownerUid == request.auth.uid
+          && exists(playerPath(roomCode, request.auth.uid))
+          && myRole(roomCode) == 'HIDER'
+          && roomData(roomCode).rules.multiCloneEnabled == true
+          && incoming().updatedAt <= request.time;
+
+        allow delete: if isRoomHost(roomCode)
+          || (isRoomMember(roomCode) && ownerUid == request.auth.uid);
+      }
+
+      match /coins/{coinId} {
+        allow get, list: if isRoomMember(roomCode);
+
+        allow create: if isRoomHost(roomCode)
+          && isValidId(coinId)
+          && isValidCoin(incoming())
+          && incoming().createdAt <= request.time;
+
+        allow update: if false;
+
+        allow delete: if isRoomMember(roomCode);
       }
     }
 

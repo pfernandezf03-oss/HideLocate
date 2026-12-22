@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"/>
+  <meta name="theme-color" content="#35E694"/>
+  <title>HideLocate Web</title>
+  <link rel="manifest" href="./manifest.json"/>
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet"/>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
+  <link rel="stylesheet" href="./styles.css"/>
+</head>
+<body>
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <!-- AUTH / WELCOME SCREEN -->
+  <section id="screenAuth" class="screen">
+    <div class="topbar">
+      <div class="brand-row">
+        <div class="brand-mark" aria-hidden="true">◎</div>
+        <div>
+          <h1 class="brand-title">HideLocate</h1>
+          <p class="brand-sub">Versión web en tiempo real</p>
+        </div>
+      </div>
+      <button class="icon-btn" id="authThemeBtn" title="Cambiar tema" aria-label="Cambiar tema">◐</button>
+    </div>
+
+    <div class="card card-accent" style="margin-top:8px;">
+      <span class="badge badge-green">4G/5G · Wi-Fi · Compatible con Android</span>
+      <h2 style="margin:12px 0 6px;font-size:26px;letter-spacing:-0.02em;">Escondite GPS táctico desde el navegador</h2>
+      <p class="muted">
+        Únete o crea salas compatibles con la app Android de HideLocate. Admite varios jugadores en el mismo móvil, radar con privacidad real, cierre inverso, monedas, tienda táctica y chat de equipo.
+      </p>
+      <div style="margin-top:16px;display:flex;flex-direction:column;gap:10px;">
+        <button id="googleSignInBtn" class="btn-primary">Continuar con Google</button>
+        <p id="authError" class="small" style="color:var(--coral);margin:0;"></p>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 class="section-title">Tema visual</h3>
+      <div class="segmented" data-theme-group>
+        <button data-theme-set="system">Sistema</button>
+        <button data-theme-set="light">Claro</button>
+        <button data-theme-set="dark">Oscuro</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- HOME SCREEN -->
+  <section id="screenHome" class="screen hidden">
+    <div class="topbar">
+      <div class="brand-row">
+        <div class="brand-mark" aria-hidden="true">◎</div>
+        <div>
+          <h1 class="brand-title">HideLocate</h1>
+          <p class="brand-sub" id="homeUserEmail">Conectado</p>
+        </div>
+      </div>
+      <div class="row">
+        <button class="icon-btn" id="homeThemeBtn" title="Cambiar tema" aria-label="Cambiar tema">◐</button>
+        <button class="btn-outline" id="signOutBtn" style="min-height:44px;padding:8px 12px;font-size:13px;">Salir</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <label class="field-label" for="playerNameInput" style="margin-top:0;">Tu nombre en la partida</label>
+      <input id="playerNameInput" type="text" maxlength="24" placeholder="Ej. Sofía"/>
+      <div class="row-between" style="margin-top:10px;">
+        <span id="homeGpsStatus" class="muted small">GPS: sin iniciar</span>
+        <button id="requestGpsBtn" class="btn-outline" style="min-height:40px;padding:6px 12px;font-size:12px;">Activar GPS</button>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <button id="goCreateBtn" class="btn-primary" style="flex-direction:column;min-height:92px;">
+        <span style="font-size:20px;">＋</span>
+        <span>Crear sala</span>
+      </button>
+      <button id="goJoinBtn" class="btn-outline" style="flex-direction:column;min-height:92px;border-color:color-mix(in srgb,var(--cyan) 55%,var(--outline));">
+        <span style="font-size:20px;color:var(--cyan);">⌕</span>
+        <span>Unirse con código</span>
+      </button>
+    </div>
+
+    <div class="card">
+      <h3 class="section-title">Apariencia</h3>
+      <div class="segmented" data-theme-group>
+        <button data-theme-set="system">Sistema</button>
+        <button data-theme-set="light">Claro</button>
+        <button data-theme-set="dark">Oscuro</button>
+      </div>
+    </div>
+
+    <div class="card card-cyan">
+      <div class="row-between">
+        <div>
+          <h3 class="section-title" style="margin-bottom:2px;">Varios jugadores por móvil</h3>
+          <p class="muted small">Al unirte o en la sala de espera puedes añadir hasta 6 amigos extra que compartan tu mismo GPS.</p>
+        </div>
+        <span class="badge badge-cyan">Hasta 7/móvil</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- CREATE ROOM SCREEN -->
+  <section id="screenCreate" class="screen hidden">
+    <div class="topbar">
+      <button class="icon-btn" id="createBackBtn" aria-label="Volver">←</button>
+      <h2 class="brand-title" style="flex:1;">Configurar sala</h2>
+      <span class="badge badge-green" id="createSummaryBadge">5m · 30s · 30m</span>
+    </div>
+
+    <div class="card">
+      <label class="field-label" style="margin-top:0;">Nombre de la zona (opcional)</label>
+      <input id="createAreaLabel" type="text" maxlength="36" placeholder="Ej. Parque del Retiro"/>
+
+      <div class="row-between" style="margin-top:10px;">
+        <span class="small muted">Toca el mapa para fijar el centro</span>
+        <button type="button" id="createCenterGpsBtn" class="btn-outline" style="min-height:36px;padding:4px 10px;font-size:12px;">Mi GPS</button>
+      </div>
+      <div id="createMapPreview" class="create-map-preview"></div>
+
+      <div class="range-row"><span>Radio inicial</span><strong class="mono" id="lblInitRadius">350 m</strong></div>
+      <input id="rngInitRadius" type="range" min="100" max="2000" step="25" value="350"/>
+
+      <label class="field-label">Tipo de cierre</label>
+      <div class="row wrap" id="createShrinkDirChips">
+        <button type="button" class="chip" data-dir="NORMAL">Normal</button>
+        <button type="button" class="chip" data-dir="INVERTED">Invertido</button>
+        <button type="button" class="chip active" data-dir="RANDOM">Aleatorio (1/5)</button>
+      </div>
+
+      <div class="range-row"><span>Tiempo para esconderse</span><strong class="mono" id="lblHideMin">5 min</strong></div>
+      <input id="rngHideMin" type="range" min="1" max="15" value="5"/>
+
+      <div class="range-row"><span>Duración total</span><strong class="mono" id="lblTotalMin">30 min</strong></div>
+      <input id="rngTotalMin" type="range" min="5" max="180" step="5" value="30"/>
+
+      <div class="range-row"><span>Radar cada</span><strong class="mono" id="lblRevealInt">5 min</strong></div>
+      <input id="rngRevealInt" type="range" min="1" max="15" value="5"/>
+
+      <div class="range-row"><span>Radar visible</span><strong class="mono" id="lblRevealDur">30 s</strong></div>
+      <input id="rngRevealDur" type="range" min="10" max="120" step="5" value="30"/>
+    </div>
+
+    <div class="card">
+      <label class="field-label" style="margin-top:0;">Tu rol inicial</label>
+      <div class="row">
+        <button type="button" class="chip active" id="createRoleHider">Escondido</button>
+        <button type="button" class="chip" id="createRoleHunter">Cazador</button>
+      </div>
+
+      <div class="row-between" style="margin-top:12px;">
+        <span>Cierre progresivo</span>
+        <input id="chkShrink" type="checkbox" checked style="width:22px;height:22px;accent-color:var(--green);"/>
+      </div>
+      <div class="row-between" style="margin-top:10px;">
+        <span>Monedas y tienda táctica</span>
+        <input id="chkCoins" type="checkbox" checked style="width:22px;height:22px;accent-color:var(--green);"/>
+      </div>
+      <div class="row-between" style="margin-top:10px;">
+        <span>Power-up Alarma sonora</span>
+        <input id="chkAlarm" type="checkbox" checked style="width:22px;height:22px;accent-color:var(--green);"/>
+      </div>
+      <div class="row-between" style="margin-top:10px;">
+        <span>Multiclón GPS (Escondidos)</span>
+        <input id="chkMultiClone" type="checkbox" checked style="width:22px;height:22px;accent-color:var(--green);"/>
+      </div>
+      <div class="row-between" style="margin-top:10px;">
+        <span>Brújula de proximidad (Cazadores)</span>
+        <input id="chkCompass" type="checkbox" checked style="width:22px;height:22px;accent-color:var(--green);"/>
+      </div>
+    </div>
+
+    <button id="launchRoomBtn" class="btn-primary">Crear sala en la nube</button>
+  </section>
+
+  <!-- JOIN ROOM SCREEN -->
+  <section id="screenJoin" class="screen hidden">
+    <div class="topbar">
+      <button class="icon-btn" id="joinBackBtn" aria-label="Volver">←</button>
+      <h2 class="brand-title" style="flex:1;">Unirse a partida</h2>
+    </div>
+
+    <div class="card card-accent">
+      <label class="field-label" for="joinCodeInput" style="margin-top:0;">Código de 5 dígitos</label>
+      <input id="joinCodeInput" class="code-input" type="tel" maxlength="5" inputmode="numeric" placeholder="00000"/>
+
+      <label class="field-label">Tu rol</label>
+      <div class="row">
+        <button type="button" class="chip active" id="joinRoleHider">Escondido</button>
+        <button type="button" class="chip" id="joinRoleHunter">Cazador</button>
+      </div>
+
+      <p id="joinError" class="small" style="color:var(--coral);min-height:18px;margin:10px 0 0;"></p>
+      <button id="joinSubmitBtn" class="btn-primary" style="margin-top:10px;">Entrar a la sala</button>
+    </div>
+
+    <div class="card card-cyan">
+      <div class="row-between">
+        <div>
+          <h3 class="section-title" style="margin-bottom:2px;">¿Juega alguien más en este móvil?</h3>
+          <p class="muted small">Añádelos ahora y entrarán contigo (hasta 6 adicionales).</p>
+        </div>
+        <span class="badge badge-cyan" id="joinExtraCountBadge">0/6</span>
+      </div>
+      <div class="row" style="margin-top:10px;">
+        <input id="joinExtraName" type="text" maxlength="24" placeholder="Nombre (ej. Marcos)" style="flex:1;"/>
+        <button id="joinAddExtraBtn" class="btn-cyan" style="min-height:48px;">Añadir</button>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <button type="button" class="chip active" id="joinExtraHider">Escondido</button>
+        <button type="button" class="chip" id="joinExtraHunter">Cazador</button>
+      </div>
+      <div id="joinExtraList" style="display:flex;flex-direction:column;gap:6px;margin-top:10px;"></div>
+    </div>
+  </section>
+
+  <!-- LOBBY SCREEN -->
+  <section id="screenLobby" class="screen hidden">
+    <div class="topbar">
+      <button class="icon-btn" id="lobbyLeaveBtn" aria-label="Salir de la sala">←</button>
+      <div style="flex:1;">
+        <h2 class="brand-title" id="lobbyTitle">Sala -----</h2>
+        <p class="brand-sub" id="lobbySubtitle">Sala en la nube</p>
+      </div>
+      <button class="icon-btn" id="lobbyChatBtn" aria-label="Abrir chat">💬<span class="unread-dot hidden" id="lobbyUnreadDot">0</span></button>
+      <button class="icon-btn" id="lobbyThemeBtn" aria-label="Cambiar tema">◐</button>
+    </div>
+
+    <div class="card">
+      <div class="room-code-box">
+        <div>
+          <span class="muted small">Código de partida</span>
+          <div class="room-code-value" id="lobbyCodeValue">00000</div>
+        </div>
+        <div class="row" style="gap:6px;">
+          <button id="copyCodeBtn" class="btn-outline" style="min-height:44px;padding:0 12px;">Copiar</button>
+          <button id="shareLinkBtn" class="btn-cyan" style="min-height:44px;padding:0 12px;">Invitar</button>
+        </div>
+      </div>
+      <p id="lobbyAreaSummary" class="muted small" style="margin-top:10px;"></p>
+    </div>
+
+    <div class="grid-2">
+      <div class="card" style="padding:12px;text-align:center;border-color:color-mix(in srgb,var(--green) 55%,var(--outline));">
+        <span class="muted small">Escondidos</span>
+        <div class="mono" id="lobbyHidersCount" style="font-size:22px;font-weight:800;color:var(--green);">0</div>
+      </div>
+      <div class="card" style="padding:12px;text-align:center;border-color:color-mix(in srgb,var(--coral) 55%,var(--outline));">
+        <span class="muted small">Cazadores</span>
+        <div class="mono" id="lobbyHuntersCount" style="font-size:22px;font-weight:800;color:var(--coral);">0</div>
+      </div>
+    </div>
+
+    <!-- Multi-player on this device card (available to host AND guests!) -->
+    <div class="card card-cyan">
+      <div class="row-between">
+        <div>
+          <h3 class="section-title" style="margin-bottom:2px;">Jugar varios en este móvil</h3>
+          <p class="muted small">Comparten tu GPS y podrás alternar entre ellos en la partida.</p>
+        </div>
+        <span class="badge badge-cyan" id="lobbyLocalCount">1/7</span>
+      </div>
+      <div class="row" style="margin-top:10px;">
+        <input id="lobbyCompName" type="text" maxlength="24" placeholder="Nombre (ej. Lucía)" style="flex:1;"/>
+        <button id="lobbyAddCompBtn" class="btn-cyan">Añadir</button>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <button type="button" class="chip active" id="lobbyCompHider">Escondido</button>
+        <button type="button" class="chip" id="lobbyCompHunter">Cazador</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 class="section-title" id="lobbyPlayersTitle">Participantes (0)</h3>
+      <div id="lobbyPlayersList" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;"></div>
+    </div>
+
+    <button id="lobbyStartBtn" class="btn-primary hidden">Iniciar escondite</button>
+    <p id="lobbyWaitText" class="muted" style="text-align:center;color:var(--amber);">Esperando a que el administrador inicie la partida...</p>
+  </section>
+
+  <!-- LIVE GAME SCREEN -->
+  <section id="screenGame" class="screen screen-full hidden">
+    <div class="map-layer">
+      <div id="gameMap"></div>
+      <canvas id="fallbackRadar" class="hidden"></canvas>
+    </div>
+
+    <div class="hud-top">
+      <div class="top-island" id="topIsland">
+        <div>
+          <div class="row" style="gap:6px;">
+            <span id="phaseDot" style="width:8px;height:8px;border-radius:999px;background:var(--green);display:inline-block;"></span>
+            <span id="phaseLabel" class="small" style="font-weight:800;color:var(--green);">BÚSQUEDA</span>
+          </div>
+          <div id="mainClock" class="clock-big">00:00</div>
+        </div>
+        <div class="row" style="gap:4px;">
+          <div style="text-align:right;margin-right:4px;">
+            <div id="hidersAliveText" class="small" style="font-weight:700;color:var(--green);">0/0 ocultos</div>
+            <div id="radarSubText" class="muted small" style="font-size:11px;">Radar: --:--</div>
+          </div>
+          <button class="icon-btn" id="gameThemeBtn" aria-label="Cambiar tema">◐</button>
+          <button class="icon-btn" id="gameVoiceBtn" aria-label="Narrador voz">🔊</button>
+        </div>
+      </div>
+
+      <!-- Local companion player switcher (shown when >1 person plays on this phone) -->
+      <div id="localSwitcherRow" class="pills-strip hidden"></div>
+
+      <!-- Active Event Pills -->
+      <div id="eventPillsRow" class="pills-strip hidden"></div>
+
+      <!-- Dynamic Alert Banners -->
+      <div id="outOfZoneBanner" class="alert-banner alert-coral hidden"></div>
+      <div id="meetingBanner" class="alert-banner alert-cyan hidden"></div>
+      <button id="collectCoinBtn" class="alert-banner alert-gold hidden">🪙 Recoger moneda cercana</button>
+
+      <!-- Lateral Floating Power-Up Rails UNDER top island (away from chat!) -->
+      <div class="lateral-rails" id="lateralRails">
+        <div class="rail-col">
+          <button id="railShopBtn" class="side-power-btn hidden" style="border-color:var(--gold);color:var(--gold);">
+            <span>🪙</span>
+            <span id="railCoinsLabel">0</span>
+          </button>
+          <button id="railCloneBtn" class="side-power-btn hidden" style="border-color:var(--green);color:var(--green);">
+            <span>⊕</span>
+            <span id="railCloneLabel">Clon</span>
+            <span class="dot-badge" id="railCloneBadge" style="background:var(--green);">1</span>
+          </button>
+        </div>
+        <div class="rail-col">
+          <button id="railCompassBtn" class="side-power-btn hidden" style="border-color:var(--cyan);color:var(--cyan);">
+            <span>🧭</span>
+            <span id="railCompassLabel">Brújula</span>
+            <span class="dot-badge" id="railCompassBadge" style="background:var(--cyan);">1</span>
+          </button>
+          <button id="railAlarmBtn" class="side-power-btn hidden" style="border-color:var(--amber);color:var(--amber);">
+            <span>🔔</span>
+            <span id="railAlarmLabel">Alarma</span>
+            <span class="dot-badge" id="railAlarmBadge" style="background:var(--amber);">1</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="hud-bottom">
+      <div class="hud-bottom-bar">
+        <button id="toggleBottomBtn" class="collapse-pill">▼ Ocultar panel</button>
+        <div class="map-fab-col">
+          <button id="mapZoomInBtn" class="map-fab" aria-label="Acercar mapa">＋</button>
+          <button id="mapZoomOutBtn" class="map-fab" aria-label="Alejar mapa">−</button>
+          <button id="mapCenterBtn" class="map-fab gps" aria-label="Centrar en mi GPS">◎</button>
+        </div>
+      </div>
+      <div id="bottomPanel" class="bottom-sheet-panel">
+        <div id="finishedBox" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="row-between">
+            <div>
+              <h3 class="section-title" id="winnerText" style="margin:0;">Partida finalizada</h3>
+              <p class="muted small">Todos los jugadores revelados en el mapa</p>
+            </div>
+            <span style="font-size:26px;">🏆</span>
+          </div>
+          <div class="row">
+            <button id="rematchBtn" class="btn-primary hidden" style="flex:1;">Revancha</button>
+            <button id="finishedHomeBtn" class="btn-outline" style="flex:1;">Inicio</button>
+          </div>
+        </div>
+
+        <div id="liveActionsBox" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="row">
+            <button id="openRosterBtn" class="btn-outline" style="flex:1;">Jugadores</button>
+            <button id="openChatBtn" class="btn-cyan" style="min-width:68px;position:relative;">
+              Chat
+              <span class="unread-dot hidden" id="gameUnreadDot">0</span>
+            </button>
+          </div>
+          <button id="markSelfFoundBtn" class="btn-coral hidden">Me han encontrado</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TACTICAL SHOP MODAL (hides unavailable items for your team/rules!) -->
+  <div id="shopModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="row-between">
+        <div>
+          <h3 class="section-title" style="margin:0;">Tienda táctica</h3>
+          <p class="muted small" id="shopSubtitle">Monedas válidas solo en esta partida</p>
+        </div>
+        <span class="badge badge-amber mono" id="shopCoinsBadge">0 ¢</span>
+      </div>
+      <div id="shopItemsList" style="display:flex;flex-direction:column;gap:8px;"></div>
+      <button id="closeShopBtn" class="btn-outline">Cerrar</button>
+    </div>
+  </div>
+
+  <!-- ROSTER / ADMIN MODAL -->
+  <div id="rosterModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="row-between">
+        <h3 class="section-title" style="margin:0;">Control de partida</h3>
+        <button id="closeRosterBtn" class="btn-ghost">Cerrar</button>
+      </div>
+      <div id="rosterPlayersList" style="display:flex;flex-direction:column;gap:8px;"></div>
+      <div id="hostGameControls" class="row hidden">
+        <button id="pauseBtn" class="btn-outline" style="flex:1;">Pausar</button>
+        <button id="finishBtn" class="btn-coral" style="flex:1;">Terminar</button>
+      </div>
+      <button id="leaveGameBtn" class="btn-outline">Abandonar partida</button>
+    </div>
+  </div>
+
+  <!-- CHAT MODAL -->
+  <div id="chatModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="row-between">
+        <h3 class="section-title" style="margin:0;">Chat en vivo</h3>
+        <button id="closeChatBtn" class="btn-ghost">Cerrar</button>
+      </div>
+      <div class="row">
+        <button id="chatTabGeneral" class="chip active" style="flex:1;">General</button>
+        <button id="chatTabTeam" class="chip" style="flex:1;">Equipo</button>
+      </div>
+      <div id="chatMessages" class="chat-messages"></div>
+      <div class="row">
+        <button id="chatRecordBtn" class="icon-btn" title="Grabar nota de voz" aria-label="Grabar nota de voz">🎤</button>
+        <input id="chatInput" type="text" maxlength="280" placeholder="Escribe un mensaje..." style="flex:1;"/>
+        <button id="chatSendBtn" class="btn-primary" style="width:auto;padding:0 18px;">Enviar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

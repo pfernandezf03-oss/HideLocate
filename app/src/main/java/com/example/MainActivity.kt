@@ -12,6 +12,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
@@ -48,11 +51,12 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.JoinScreen
 import com.example.ui.screens.LobbyScreen
 import com.example.ui.screens.signOutWithCredentialClear
+import androidx.compose.foundation.isSystemInDarkTheme
+import com.example.ui.theme.AppPalette
 import com.example.ui.theme.EsconditeTheme
-import com.example.ui.theme.IceText
+import com.example.ui.theme.LightCanvasBg
 import com.example.ui.theme.ObsidianBg
-import com.example.ui.theme.RadarGreen
-import com.example.ui.theme.SlateSurfaceHigh
+import com.example.ui.theme.ThemeMode
 import com.example.viewmodel.GameViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -87,7 +91,27 @@ class MainActivity : ComponentActivity() {
         )
         handleIntent(intent)
         setContent {
-            EsconditeTheme {
+            val appState by gameViewModel.uiState.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val isDark = when (appState.themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            LaunchedEffect(isDark) {
+                if (isDark) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()),
+                        navigationBarStyle = SystemBarStyle.dark(ObsidianBg.toArgb())
+                    )
+                } else {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(Color.Transparent.toArgb(), Color.Transparent.toArgb()),
+                        navigationBarStyle = SystemBarStyle.light(LightCanvasBg.toArgb(), LightCanvasBg.toArgb())
+                    )
+                }
+            }
+            EsconditeTheme(themeMode = appState.themeMode) {
                 AuthGatedRoot(viewModel = gameViewModel)
             }
         }
@@ -203,6 +227,18 @@ private fun EsconditeApp(
     var briefingMode by remember { mutableStateOf("preview") }
     var hostStartedFromBriefing by remember { mutableStateOf(false) }
 
+    // Auto-return home cleanly if the room was closed remotely (never leave a blank screen)
+    LaunchedEffect(state.match) {
+        val currentRoute = navController.currentBackStackEntry?.destination?.route
+        if (state.match == null && (currentRoute == ROUTE_LOBBY || currentRoute == ROUTE_GAME || currentRoute == ROUTE_BRIEFING)) {
+            hostStartedFromBriefing = false
+            briefingMode = "preview"
+            navController.navigate(ROUTE_HOME) {
+                popUpTo(ROUTE_HOME) { inclusive = true }
+            }
+        }
+    }
+
     // Automatically transition Lobby <-> Briefing / Game when phase updates (both Host & Client!)
     val matchPhase = state.match?.phase
     LaunchedEffect(matchPhase) {
@@ -224,8 +260,9 @@ private fun EsconditeApp(
                     popUpTo(ROUTE_LOBBY) { inclusive = true }
                 }
             }
-        } else if (matchPhase == GamePhase.LOBBY && (currentRoute == ROUTE_GAME || currentRoute == ROUTE_BRIEFING && briefingMode == "guest_auto")) {
+        } else if (matchPhase == GamePhase.LOBBY && (currentRoute == ROUTE_GAME || (currentRoute == ROUTE_BRIEFING && briefingMode == "guest_auto"))) {
             hostStartedFromBriefing = false
+            briefingMode = "preview"
             navController.navigate(ROUTE_LOBBY) {
                 popUpTo(currentRoute) { inclusive = true }
             }
@@ -233,7 +270,12 @@ private fun EsconditeApp(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        NavHost(navController = navController, startDestination = ROUTE_HOME) {
+        NavHost(
+            navController = navController,
+            startDestination = ROUTE_HOME,
+            enterTransition = { fadeIn(tween(180)) },
+            exitTransition = { fadeOut(tween(140)) }
+        ) {
             composable(ROUTE_HOME) {
                 HomeScreen(
                     state = state,
@@ -253,7 +295,8 @@ private fun EsconditeApp(
                     onJoinMatchClick = {
                         navController.navigate(ROUTE_JOIN)
                     },
-                    onSignOut = onSignOut
+                    onSignOut = onSignOut,
+                    onThemeModeChange = viewModel::setThemeMode
                 )
             }
 
@@ -271,6 +314,7 @@ private fun EsconditeApp(
                     onClearPolygon = viewModel::clearDraftPolygon,
                     onSetShrinkTarget = viewModel::setDraftShrinkTarget,
                     onShrinkConfigChange = viewModel::updateDraftShrinkConfig,
+                    onShrinkDirectionChange = viewModel::updateDraftShrinkDirection,
                     onHostRoleChange = viewModel::updateDraftHostRole,
                     onRulesChange = viewModel::updateDraftRules,
                     onMeetingZoneChange = viewModel::updateDraftMeetingZone,
@@ -290,6 +334,8 @@ private fun EsconditeApp(
                 LobbyScreen(
                     state = state,
                     onLeave = {
+                        hostStartedFromBriefing = false
+                        briefingMode = "preview"
                         viewModel.stopSession()
                         navController.navigate(ROUTE_HOME) {
                             popUpTo(ROUTE_HOME) { inclusive = true }
@@ -297,6 +343,7 @@ private fun EsconditeApp(
                     },
                     onToggleRole = viewModel::togglePlayerRole,
                     onAddManualPlayer = viewModel::addManualRemotePlayer,
+                    onAddLocalCompanion = viewModel::addLocalCompanion,
                     onRemovePlayer = viewModel::removePlayer,
                     onOpenChat = { viewModel.setChatOpen(true) },
                     onToggleBriefing = viewModel::updateRoomBriefingEnabled,
@@ -369,8 +416,8 @@ private fun EsconditeApp(
                     state = state,
                     onBack = { navController.popBackStack() },
                     onOpenScanner = { navController.navigate(ROUTE_SCAN_JOIN) },
-                    onJoinByCode = { code, role ->
-                        viewModel.joinRoomByCode(code, role) {
+                    onJoinByCode = { code, role, extras ->
+                        viewModel.joinRoomByCode(code, role, extras) {
                             val target = if (viewModel.uiState.value.match?.phase == GamePhase.LOBBY) {
                                 ROUTE_LOBBY
                             } else {
@@ -381,8 +428,8 @@ private fun EsconditeApp(
                             }
                         }
                     },
-                    onJoin = { link, code, role ->
-                        viewModel.joinRoom(link, code, role) {
+                    onJoin = { link, code, role, extras ->
+                        viewModel.joinRoom(link, code, role, extras) {
                             val target = if (viewModel.uiState.value.match?.phase == GamePhase.LOBBY) {
                                 ROUTE_LOBBY
                             } else {
@@ -393,7 +440,8 @@ private fun EsconditeApp(
                             }
                         }
                     },
-                    onClearPending = viewModel::clearPendingJoinPayload
+                    onClearPending = viewModel::clearPendingJoinPayload,
+                    onClearError = viewModel::clearJoinError
                 )
             }
 
@@ -431,8 +479,14 @@ private fun EsconditeApp(
                     onStopLiveTalk = viewModel::stopLiveWalkie,
                     onTogglePause = viewModel::togglePauseMatch,
                     onFinishMatch = { viewModel.finishMatch() },
-                    onRestartLobby = viewModel::restartLobby,
+                    onRestartLobby = {
+                        hostStartedFromBriefing = false
+                        briefingMode = "preview"
+                        viewModel.restartLobby()
+                    },
                     onLeave = {
+                        hostStartedFromBriefing = false
+                        briefingMode = "preview"
                         viewModel.stopSession()
                         navController.navigate(ROUTE_HOME) {
                             popUpTo(ROUTE_HOME) { inclusive = true }
@@ -441,12 +495,23 @@ private fun EsconditeApp(
                     onBuildPingLink = viewModel::buildMyPingLink,
                     onImportPingLink = viewModel::importPingLink,
                     onScanPingQr = { navController.navigate(ROUTE_SCAN_PING) },
-                    onToggleVoiceAnnouncements = viewModel::toggleVoiceAnnouncements
+                    onToggleVoiceAnnouncements = viewModel::toggleVoiceAnnouncements,
+                    onWalkieVolumeChange = viewModel::setWalkieVolume,
+                    onTriggerCompass = viewModel::triggerProximityCompass,
+                    onDismissCompass = viewModel::dismissProximityCompass,
+                    onTriggerMultiClone = viewModel::triggerMultiClonePowerUp,
+                    onOpenShop = { viewModel.setShopOpen(true) },
+                    onDismissShop = { viewModel.setShopOpen(false) },
+                    onBuyShopItem = viewModel::buyShopItem,
+                    onCollectNearbyCoin = viewModel::collectNearbyCoin,
+                    onToggleTheme = viewModel::toggleThemeMode,
+                    onSelectLocalPlayer = viewModel::selectActiveLocalPlayer
                 )
             }
         }
 
         // Transient floating toast/event banner
+        val palette = AppPalette.current
         AnimatedVisibility(
             visible = !state.bannerMessage.isNullOrBlank(),
             enter = slideInVertically { -it },
@@ -458,16 +523,17 @@ private fun EsconditeApp(
         ) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = SlateSurfaceHigh,
-                border = androidx.compose.foundation.BorderStroke(1.dp, RadarGreen),
+                color = palette.surfaceHigh,
+                border = androidx.compose.foundation.BorderStroke(1.dp, palette.green),
                 tonalElevation = 8.dp,
+                shadowElevation = 6.dp,
                 onClick = viewModel::dismissBanner,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = state.bannerMessage.orEmpty(),
                     style = MaterialTheme.typography.labelLarge,
-                    color = IceText,
+                    color = palette.text,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 )
             }
@@ -484,7 +550,10 @@ private fun EsconditeApp(
                 playingMessageId = state.playingAudioMessageId,
                 isTransmittingLive = state.isTransmittingLive,
                 liveMicLevel = state.liveMicLevel,
-                liveSpeaker = state.liveSpeaker,
+                liveSpeaker = state.displayActiveSpeaker,
+                walkieVolume = state.walkieVolume,
+                busyByOther = state.busySpeakerFor(state.activeChatChannel),
+                onWalkieVolumeChange = viewModel::setWalkieVolume,
                 onSelectChannel = viewModel::setActiveChatChannel,
                 onSendText = viewModel::sendChatText,
                 onStartLiveTalk = { ch -> viewModel.startLiveWalkie(ch) },
